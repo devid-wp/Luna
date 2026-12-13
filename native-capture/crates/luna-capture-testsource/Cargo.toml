@@ -1,0 +1,16 @@
+[package]
+name = "luna-capture-testsource"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+# Только для тестов: окно со вспышкой и тон, у которых известно ИСТИННОЕ время
+# (wp_presentation и время графа PipeWire). Не входит в продукт.
+[dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+pipewire = { version = "0.10", features = ["v0_3_50"] }
+libc = "0.2"

@@ -1,0 +1,18 @@
+[package]
+name = "luna-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+luna-core.workspace = true
+luna-protocol.workspace = true
+luna-capture-api.workspace = true
+openh264 = { version = "0.9", default-features = false, features = ["source"] }
+opus = "0.4"
+webrtc = "0.17"
+bytes = "1"
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+tracing.workspace = true
+thiserror.workspace = true
+

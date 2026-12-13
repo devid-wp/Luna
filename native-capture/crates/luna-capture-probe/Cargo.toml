@@ -1,0 +1,18 @@
+[package]
+name = "luna-capture-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+luna-capture-api.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+luna-capture-linux.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+luna-capture-windows.workspace = true
+windows = { version = "0.101", features = ["Win32_System_Console", "Win32_Foundation"] }

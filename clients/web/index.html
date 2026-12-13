@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Luna</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main id="page">
+    <header>
+      <h1>Luna</h1>
+      <p id="status" class="status" data-state="idle" role="status" aria-live="polite">Не підключено</p>
+    </header>
+
+    <section id="join-view">
+      <h2>Приєднатися до заняття</h2>
+      <form id="join-form" novalidate>
+        <label for="name">Ваше ім’я</label>
+        <input id="name" name="name" type="text" maxlength="40" autocomplete="given-name" autocapitalize="words" placeholder="Наприклад, Олена" required>
+        <p id="error" class="error" role="alert" hidden></p>
+        <button id="join-button" type="submit">Приєднатися</button>
+      </form>
+    </section>
+
+    <section id="joined-view" hidden>
+      <h2 id="greeting"></h2>
+      <p class="muted">Учнів на занятті: <strong id="count">0</strong></p>
+
+      <div id="stage" class="stage" data-state="waiting">
+        <div id="player" class="player">
+          <video id="video" playsinline autoplay muted disablepictureinpicture></video>
+          <div id="overlay" class="overlay" role="status" aria-live="polite">
+            <p id="stage-title" class="stage-title"></p>
+            <p id="stage-hint" class="stage-hint" hidden></p>
+            <button id="retry-button" type="button" class="secondary" hidden>Спробувати ще раз</button>
+          </div>
+          <button id="unmute-button" type="button" class="unmute" hidden>Увімкнути звук</button>
+          <div id="controls" class="controls" hidden>
+            <button id="mute-button" type="button" class="icon" aria-label="Вимкнути звук" aria-pressed="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path id="mute-icon" d=""/></svg>
+            </button>
+            <input id="volume" type="range" min="0" max="1" step="0.05" value="1" aria-label="Гучність">
+            <span id="audio-note" class="audio-note" hidden>Звуку немає</span>
+            <span class="spacer"></span>
+            <button id="fullscreen-button" type="button" class="icon" aria-label="На весь екран">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v2H6v4H4V4zm10 0h6v6h-2V6h-4V4zM4 14h2v4h4v2H4v-6zm14 0h2v6h-6v-2h4v-4z"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="ended-view" hidden>
+      <h2>Заняття завершено</h2>
+      <p class="muted">Дякуємо! Цю сторінку можна закрити.</p>
+    </section>
+  </main>
+  <script src="/app.js"></script>
+</body>
+</html>

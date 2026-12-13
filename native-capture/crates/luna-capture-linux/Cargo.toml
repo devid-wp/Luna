@@ -1,0 +1,15 @@
+[package]
+name = "luna-capture-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+luna-capture-api.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+pipewire = { version = "0.10", features = ["v0_3_50"] }
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "screencast"] }
+tokio = { version = "1", features = ["rt", "macros", "time"] }
+libc = "0.2"

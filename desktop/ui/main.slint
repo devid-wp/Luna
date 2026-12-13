@@ -1,0 +1,840 @@
+import { ScrollView } from "std-widgets.slint";
+
+component Button inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: true;
+    in property <bool> enabled: true;
+    in property <color> text-color: #8a3a2b;
+    callback clicked();
+
+    height: 44px;
+    border-radius: 8px;
+    background: !root.enabled ? #cfcabd
+        : root.primary ? (touch.pressed ? #2c4560 : touch.has-hover ? #34506f : #3d5a80)
+        : (touch.pressed ? #e6e1d4 : touch.has-hover ? #ece8dc : transparent);
+    border-width: root.primary ? 0px : 1px;
+    border-color: #b9b3a3;
+
+    Text {
+        text: root.text;
+        color: root.primary ? #ffffff : root.text-color;
+        font-size: 15px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export struct ParticipantRow {
+    name: string,
+    /// "phone" | "tablet" | "desktop" | "unknown"
+    device-type: string,
+    /// ОС і браузер, наприклад "Android · Chrome"
+    details: string,
+    connected: bool,
+}
+
+component DeviceIcon inherits Image {
+    in property <string> kind;
+    source: root.kind == "phone" ? @image-url("icons/phone.svg")
+        : root.kind == "tablet" ? @image-url("icons/tablet.svg")
+        : root.kind == "desktop" ? @image-url("icons/desktop.svg")
+        : @image-url("icons/unknown.svg");
+    colorize: #5b564b;
+    width: 22px;
+    height: 22px;
+}
+
+component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <color> tint: #3d5a80;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.label;
+
+    width: 40px;
+    height: 40px;
+    border-radius: 8px;
+    background: touch.pressed ? #dfe6ee : touch.has-hover ? #eaeff5 : transparent;
+
+    Image {
+        source: root.icon;
+        colorize: root.tint;
+        width: 20px;
+        height: 20px;
+    }
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export enum ShareStage { idle, selecting-source, preparing, preview, live, paused, stopping, error }
+
+component Muted inherits Text {
+    color: #6f6a60;
+    font-size: 13px;
+    wrap: word-wrap;
+}
+
+component Heading inherits Text {
+    color: #23211d;
+    font-size: 22px;
+    font-weight: 600;
+    wrap: word-wrap;
+}
+
+/// Варіант вибору (радіокнопка-картка).
+component Choice inherits Rectangle {
+    in property <string> title;
+    in property <string> hint;
+    in property <bool> selected;
+    callback clicked();
+    accessible-role: radio-button;
+    accessible-label: root.title;
+    accessible-checked: root.selected;
+
+    height: 60px;
+    border-radius: 10px;
+    background: #ffffff;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? #3d5a80 : #dcd7cb;
+
+    VerticalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            color: #23211d;
+            font-size: 15px;
+            font-weight: 600;
+        }
+        Text {
+            text: root.hint;
+            color: #6f6a60;
+            font-size: 12px;
+            overflow: elide;
+        }
+    }
+    TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Перемикач з підписом.
+component Toggle inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    in-out property <bool> checked;
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-checked: root.checked;
+
+    height: 32px;
+    HorizontalLayout {
+        spacing: 10px;
+        Rectangle {
+            width: 40px;
+            height: 22px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 11px;
+            background: !root.enabled ? #dcd7cb : root.checked ? #3d5a80 : #b9b3a3;
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                y: 3px;
+                x: root.checked ? 21px : 3px;
+                border-radius: 8px;
+                background: #ffffff;
+                animate x { duration: 120ms; }
+            }
+        }
+        Text {
+            text: root.label;
+            color: root.enabled ? #23211d : #8d887c;
+            font-size: 15px;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.checked = !root.checked; }
+    }
+}
+
+/// Реальний кадр, якщо він є, інакше інформаційна область.
+component PreviewArea inherits Rectangle {
+    in property <image> frame;
+    in property <string> title;
+    in property <string> status;
+
+    background: #ebe7db;
+    border-radius: 10px;
+    clip: true;
+    min-height: 140px;
+    vertical-stretch: 1;
+
+    if root.frame.width == 0: VerticalLayout {
+        alignment: center;
+        spacing: 4px;
+        Text {
+            text: root.title;
+            color: #23211d;
+            font-size: 16px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: root.status;
+            color: #6f6a60;
+            font-size: 13px;
+            horizontal-alignment: center;
+        }
+    }
+    if root.frame.width > 0: Image {
+        source: root.frame;
+        image-fit: contain;
+        width: parent.width;
+        height: parent.height;
+    }
+}
+
+component StatusLine inherits HorizontalLayout {
+    in property <string> text;
+    in property <color> dot: #3f9b5f;
+    in property <color> text-color: #2f6b45;
+    spacing: 8px;
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: root.dot;
+    }
+    Text {
+        text: root.text;
+        color: root.text-color;
+        font-size: 16px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+}
+
+component Fact inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    spacing: 1px;
+    Text { text: root.label; color: #6f6a60; font-size: 12px; }
+    Text { text: root.value; color: #23211d; font-size: 15px; font-weight: 600; overflow: elide; }
+}
+
+export component MainWindow inherits Window {
+    in property <bool> active;
+    in property <bool> busy;
+    in property <string> url;
+    in property <string> session-code;
+    in property <string> error-text;
+    in property <int> count;
+    in property <[ParticipantRow]> participants;
+    in property <image> qr;
+    in-out property <bool> copied;
+    in-out property <bool> qr-large;
+
+    // Демонстрація екрана. Стан визначає контролер; тут лише відображення.
+    in property <ShareStage> share-stage: ShareStage.idle;
+    in property <bool> share-available;
+    in property <string> share-availability;
+    in property <bool> share-audio-available;
+    in property <string> share-audio-reason;
+    in property <string> share-source;
+    in property <string> share-audio-status;
+    in property <string> share-stats;
+    in property <int> share-viewers;
+    in property <bool> share-can-pause;
+    in property <string> share-error-title;
+    in property <string> share-error-text;
+    in property <image> share-preview;
+    in-out property <string> share-source-kind: "screen";
+    in-out property <bool> share-audio-on;
+
+    callback create-session();
+    callback end-session();
+    callback share-open();
+    callback share-begin(string, bool);
+    callback share-go-live();
+    callback share-stop();
+    callback share-pause();
+    callback share-resume();
+    callback share-retry();
+    callback share-close();
+
+    title: "Luna";
+    background: #f6f4ef;
+    min-width: 420px;
+    min-height: 640px;
+    preferred-width: 480px;
+    preferred-height: 760px;
+
+    VerticalLayout {
+        padding: 32px;
+        spacing: 0px;
+
+        HorizontalLayout {
+            Text {
+                text: "Luna";
+                color: #23211d;
+                font-size: 18px;
+                font-weight: 600;
+            }
+            if root.active: Text {
+                text: "Заняття " + root.session-code;
+                color: #6f6a60;
+                font-size: 13px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+
+        Rectangle { height: 16px; }
+        Rectangle { height: 1px; background: #dcd7cb; }
+        Rectangle { height: 28px; }
+
+        if !root.active: VerticalLayout {
+            spacing: 12px;
+            alignment: start;
+
+            Text {
+                text: "Заняття не розпочато";
+                color: #23211d;
+                font-size: 26px;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            Text {
+                text: "Створіть заняття, і учні зможуть підключитися зі своїх телефонів чи комп’ютерів у цій самій мережі. Інтернет не потрібен.";
+                color: #6f6a60;
+                font-size: 15px;
+                wrap: word-wrap;
+            }
+            Rectangle { height: 12px; }
+            Button {
+                text: root.busy ? "Запуск…" : "Створити заняття";
+                enabled: !root.busy;
+                clicked => { root.create-session(); }
+            }
+            if root.error-text != "": Text {
+                text: root.error-text;
+                color: #a8412f;
+                font-size: 14px;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.active && root.share-stage == ShareStage.idle: VerticalLayout {
+            spacing: 6px;
+
+            Text {
+                text: "Адреса для учнів";
+                color: #6f6a60;
+                font-size: 13px;
+            }
+            Rectangle {
+                height: 52px;
+                background: #ffffff;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: #dcd7cb;
+
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 6px;
+                    spacing: 6px;
+
+                    url-input := TextInput {
+                        text: root.url;
+                        read-only: true;
+                        color: #23211d;
+                        font-size: 20px;
+                        font-weight: 600;
+                        single-line: true;
+                        vertical-alignment: center;
+                        selection-background-color: #c9d6e6;
+                        accessible-label: "Адреса заняття";
+                    }
+                    Text {
+                        visible: root.copied;
+                        text: "Скопійовано";
+                        color: #2f6b45;
+                        font-size: 13px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: root.copied ? @image-url("icons/check.svg") : @image-url("icons/copy.svg");
+                        tint: root.copied ? #2f6b45 : #3d5a80;
+                        label: "Копіювати адресу";
+                        clicked => {
+                            url-input.focus();
+                            url-input.select-all();
+                            url-input.copy();
+                            root.copied = true;
+                        }
+                    }
+                }
+            }
+            Timer {
+                interval: 1800ms;
+                running: root.copied;
+                triggered => { root.copied = false; }
+            }
+            Text {
+                text: "Учні відкривають цю адресу в браузері. Пристрої мають бути в одній Wi-Fi мережі з цим комп’ютером.";
+                color: #6f6a60;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+
+            Rectangle { height: 12px; }
+
+            HorizontalLayout {
+                spacing: 14px;
+                alignment: start;
+
+                Rectangle {
+                    width: 120px;
+                    height: 120px;
+                    background: #ffffff;
+                    border-radius: 6px;
+                    Image {
+                        source: root.qr;
+                        image-rendering: pixelated;
+                        width: parent.width - 8px;
+                        height: parent.height - 8px;
+                    }
+                    TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => { root.qr-large = true; }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    Text {
+                        text: "Наведіть камеру телефона на QR-код.";
+                        color: #6f6a60;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    Rectangle {
+                        height: 36px;
+                        width: 150px;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #b9b3a3;
+                        background: zoom.pressed ? #e6e1d4 : zoom.has-hover ? #ece8dc : transparent;
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 6px;
+                            padding: 8px;
+                            Image {
+                                source: @image-url("icons/expand.svg");
+                                colorize: #3d5a80;
+                                width: 16px;
+                                height: 16px;
+                            }
+                            Text {
+                                text: "Збільшити";
+                                color: #3d5a80;
+                                font-size: 13px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                        zoom := TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            clicked => { root.qr-large = true; }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 14px; }
+
+            Rectangle {
+                background: #ffffff;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: #dcd7cb;
+                height: card.preferred-height + 28px;
+
+                card := VerticalLayout {
+                    padding: 14px;
+                    spacing: 6px;
+                    Text {
+                        text: "Демонстрація";
+                        color: #23211d;
+                        font-size: 16px;
+                        font-weight: 600;
+                    }
+                    Muted { text: "Покажіть учням екран або вікно разом із системним звуком."; }
+                    Text {
+                        text: root.share-availability;
+                        color: root.share-available ? #6f6a60 : #a8412f;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    Button {
+                        height: 40px;
+                        text: "Почати демонстрацію";
+                        enabled: root.share-available;
+                        clicked => { root.share-open(); }
+                    }
+                }
+            }
+
+            Rectangle { height: 14px; }
+
+            HorizontalLayout {
+                Text {
+                    text: "Учні";
+                    color: #23211d;
+                    font-size: 16px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: root.count;
+                    color: #6f6a60;
+                    font-size: 16px;
+                    horizontal-alignment: right;
+                }
+            }
+            Rectangle { height: 1px; background: #dcd7cb; }
+
+            if root.count == 0: Text {
+                text: "Поки що ніхто не підключився.";
+                color: #6f6a60;
+                font-size: 14px;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+                vertical-stretch: 1;
+            }
+            if root.count > 0: ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    for row in root.participants: Rectangle {
+                        height: 52px;
+                        accessible-role: list-item;
+                        accessible-label: row.name + ", " + row.details + ", " + (row.connected ? "підключено" : "немає зв’язку");
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            padding-right: 4px;
+                            DeviceIcon {
+                                y: (parent.height - self.height) / 2;
+                                kind: row.device-type;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: row.name;
+                                    color: #23211d;
+                                    font-size: 15px;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: row.details;
+                                    color: #6f6a60;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: end;
+                                horizontal-stretch: 0;
+                                Rectangle {
+                                    y: (parent.height - self.height) / 2;
+                                    width: 8px;
+                                    height: 8px;
+                                    border-radius: 4px;
+                                    background: row.connected ? #3f9b5f : #b0aa9b;
+                                }
+                                Text {
+                                    text: row.connected ? "Підключено" : "Немає зв’язку";
+                                    color: row.connected ? #2f6b45 : #6f6a60;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: #e8e4d9; }
+                    }
+                }
+            }
+
+            Rectangle { height: 14px; }
+            Button {
+                text: root.busy ? "Завершення…" : "Завершити заняття";
+                primary: false;
+                enabled: !root.busy;
+                clicked => { root.end-session(); }
+            }
+        }
+        if root.active && root.share-stage != ShareStage.idle: VerticalLayout {
+            spacing: 10px;
+
+            if root.share-stage == ShareStage.selecting-source: VerticalLayout {
+                spacing: 10px;
+                vertical-stretch: 1;
+                Heading { text: "Що показати учням?"; }
+                Choice {
+                    title: "Весь екран";
+                    hint: "Усе, що відбувається на моніторі";
+                    selected: root.share-source-kind == "screen";
+                    clicked => { root.share-source-kind = "screen"; }
+                }
+                Choice {
+                    title: "Окреме вікно";
+                    hint: "Лише одна програма або сторінка";
+                    selected: root.share-source-kind == "window";
+                    clicked => { root.share-source-kind = "window"; }
+                }
+                Rectangle { height: 4px; }
+                Toggle {
+                    label: "Передавати системний звук";
+                    enabled: root.share-audio-available;
+                    checked <=> root.share-audio-on;
+                }
+                if !root.share-audio-available: Text {
+                    text: root.share-audio-reason;
+                    color: #a8412f;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                }
+                if root.share-audio-available: Muted {
+                    text: root.share-audio-on
+                        ? "Учні почують звук усього комп’ютера (не мікрофон), навіть якщо показуєте одне вікно."
+                        : "Учні побачать зображення без звуку.";
+                }
+                Rectangle { height: 4px; }
+                Rectangle {
+                    background: #ebe7db;
+                    border-radius: 8px;
+                    VerticalLayout {
+                        padding: 12px;
+                        Text {
+                            text: "Буде показано: " + (root.share-source-kind == "screen" ? "весь екран" : "вікно")
+                                + ". Звук: " + (root.share-audio-available && root.share-audio-on ? "системний." : "вимкнено.");
+                            color: #23211d;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                Muted { text: "Далі відкриється системне вікно, де ви оберете конкретний екран чи вікно."; }
+                Rectangle { vertical-stretch: 1; }
+                Button {
+                    text: "Обрати джерело";
+                    clicked => { root.share-begin(root.share-source-kind, root.share-audio-on); }
+                }
+                Button {
+                    text: "Скасувати";
+                    primary: false;
+                    text-color: #3d5a80;
+                    clicked => { root.share-close(); }
+                }
+            }
+
+            if root.share-stage == ShareStage.preparing: VerticalLayout {
+                spacing: 10px;
+                vertical-stretch: 1;
+                Heading { text: "Підготовка демонстрації"; }
+                Muted {
+                    text: root.share-source == ""
+                        ? "Оберіть екран або вікно в системному вікні. Luna чекає на ваш вибір."
+                        : "Перевіряємо, що джерело передає зображення…";
+                }
+                Rectangle { vertical-stretch: 1; }
+                Button {
+                    text: "Скасувати";
+                    primary: false;
+                    text-color: #3d5a80;
+                    clicked => { root.share-stop(); }
+                }
+            }
+
+            if root.share-stage == ShareStage.preview: VerticalLayout {
+                spacing: 10px;
+                vertical-stretch: 1;
+                Heading { text: "Джерело вибрано"; }
+                Fact { label: "Джерело"; value: root.share-source; }
+                Text {
+                    text: root.share-audio-status;
+                    color: #23211d;
+                    font-size: 14px;
+                }
+                PreviewArea {
+                    frame: root.share-preview;
+                    title: root.share-source;
+                    status: "Очікуємо перший кадр";
+                }
+                Muted { text: "Це справжнє зображення з вибраного джерела. Учням воно поки не передається."; }
+                Button {
+                    text: "Розпочати демонстрацію";
+                    clicked => { root.share-go-live(); }
+                }
+                Button {
+                    text: "Скасувати";
+                    primary: false;
+                    text-color: #3d5a80;
+                    clicked => { root.share-stop(); }
+                }
+            }
+
+            if root.share-stage == ShareStage.live || root.share-stage == ShareStage.paused: VerticalLayout {
+                spacing: 10px;
+                vertical-stretch: 1;
+                StatusLine {
+                    text: root.share-stage == ShareStage.live ? "Демонстрація активна" : "Демонстрацію призупинено";
+                    dot: root.share-stage == ShareStage.live ? #3f9b5f : #c08a2e;
+                    text-color: root.share-stage == ShareStage.live ? #2f6b45 : #8a6420;
+                }
+                HorizontalLayout {
+                    spacing: 16px;
+                    Fact { label: "Джерело"; value: root.share-source; horizontal-stretch: 1; }
+                    Fact { label: "Бачать екран"; value: root.share-viewers + " з " + root.count; horizontal-stretch: 0; }
+                }
+                Text {
+                    text: root.share-audio-status;
+                    color: #23211d;
+                    font-size: 14px;
+                }
+                PreviewArea {
+                    frame: root.share-preview;
+                    title: root.share-source;
+                    status: root.share-stage == ShareStage.live ? "Зображення зʼявиться з наступним кадром" : "Призупинено";
+                }
+                Text {
+                    text: root.share-stats;
+                    color: #6f6a60;
+                    font-size: 12px;
+                }
+                Muted {
+                    text: root.count == 0
+                        ? "Учнів на занятті поки немає. Вони побачать екран, щойно відкриють сторінку заняття."
+                        : root.share-viewers == 0
+                            ? "Учні підключаються до відео… Лише коли браузер почне отримувати кадри, тут з’явиться їхня кількість."
+                            : "Число показує учнів, чиї браузери вже отримують відео з вашого комп’ютера.";
+                }
+                if root.share-can-pause && root.share-stage == ShareStage.live: Button {
+                    text: "Призупинити";
+                    primary: false;
+                    text-color: #3d5a80;
+                    clicked => { root.share-pause(); }
+                }
+                if root.share-can-pause && root.share-stage == ShareStage.paused: Button {
+                    text: "Продовжити";
+                    clicked => { root.share-resume(); }
+                }
+                Button {
+                    text: "Завершити демонстрацію";
+                    primary: false;
+                    clicked => { root.share-stop(); }
+                }
+            }
+
+            if root.share-stage == ShareStage.stopping: VerticalLayout {
+                vertical-stretch: 1;
+                Heading { text: "Завершення…"; }
+                Muted { text: "Закриваємо захоплення екрана."; }
+                Rectangle { vertical-stretch: 1; }
+            }
+
+            if root.share-stage == ShareStage.error: VerticalLayout {
+                spacing: 10px;
+                vertical-stretch: 1;
+                Heading { text: root.share-error-title; color: #a8412f; }
+                Text {
+                    text: root.share-error-text;
+                    color: #23211d;
+                    font-size: 15px;
+                    wrap: word-wrap;
+                }
+                Rectangle { vertical-stretch: 1; }
+                Button {
+                    text: "Спробувати ще раз";
+                    clicked => { root.share-retry(); }
+                }
+                Button {
+                    text: "Закрити";
+                    primary: false;
+                    text-color: #3d5a80;
+                    clicked => { root.share-close(); }
+                }
+            }
+        }
+    }
+
+    if root.qr-large: Rectangle {
+        width: root.width;
+        height: root.height;
+        background: #000000b0;
+        accessible-role: groupbox;
+        accessible-label: "QR-код заняття";
+
+        TouchArea { clicked => { root.qr-large = false; } }
+
+        Rectangle {
+            property <length> side: max(200px, min(root.width, root.height) - 150px);
+            width: self.side + 40px;
+            height: self.side + 40px + 56px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: #ffffff;
+            border-radius: 14px;
+
+            // Поглинає кліки по картці, щоб вони не закривали вікно.
+            TouchArea { }
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 8px;
+                Image {
+                    source: root.qr;
+                    image-rendering: pixelated;
+                    width: parent.width - 40px;
+                    height: self.width;
+                }
+                Text {
+                    text: root.url;
+                    color: #23211d;
+                    font-size: 15px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+            }
+            IconButton {
+                x: parent.width - self.width - 6px;
+                y: 6px;
+                icon: @image-url("icons/close.svg");
+                label: "Закрити";
+                clicked => { root.qr-large = false; }
+            }
+        }
+    }
+}

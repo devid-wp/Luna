@@ -1,0 +1,18 @@
+# Отдельный воркспейс: прототип нативного захвата не входит в воркспейс Luna
+# и не изменяет существующие крейты (protocol/core/server/desktop).
+[workspace]
+resolver = "3"
+members = ["crates/luna-capture-api", "crates/luna-capture-linux", "crates/luna-capture-probe", "crates/luna-capture-testsource", "crates/luna-capture-windows", "crates/luna-capture-wintest"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+rust-version = "1.88"
+
+[workspace.dependencies]
+luna-capture-api = { path = "crates/luna-capture-api" }
+luna-capture-linux = { path = "crates/luna-capture-linux" }
+luna-capture-windows = { path = "crates/luna-capture-windows" }
+thiserror = "2"
+tracing = "0.1"
