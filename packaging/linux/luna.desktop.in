@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Luna
+GenericName=Демонстрація для заняття
+Comment=Показ екрана й звуку на пристроях учнів у локальній мережі
+Exec=@EXEC@
+TryExec=@TRYEXEC@
+Path=@DIR@
+Icon=luna
+Terminal=false
+Categories=Education;
+Keywords=екран;демонстрація;заняття;урок;звук;учні;
+StartupNotify=true
+StartupWMClass=luna

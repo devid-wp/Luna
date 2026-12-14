@@ -1,11 +1,11 @@
-//! Живые тесты на настоящей Windows (интерактивная сессия, есть устройство вывода).
-//! Все `#[ignore]`: запускать явно —
+//! Живі тести на справжній Windows (інтерактивна сесія, є пристрій виведення).
+//! Усі `#[ignore]`: запускати явно —
 //!
 //!     cargo test -p luna-capture-windows --test windows_live -- --ignored --test-threads=1 --nocapture
 //!
-//! Для звука нужен воспроизводимый сигнал: параллельно запустите
-//! `luna-capture-wintest out.jsonl 60` (или любой плеер). Тесты проверяют
-//! инварианты потоков; точность синхронизации — `scripts/win_sync_test.py`.
+//! Для звуку потрібен відтворюваний сигнал: паралельно запустіть
+//! `luna-capture-wintest out.jsonl 60` (або будь-який плеєр). Тести перевіряють
+//! інваріанти потоків; точність синхронізації — `scripts/win_sync_test.py`.
 #![cfg(windows)]
 
 use std::time::{Duration, Instant};
@@ -19,7 +19,7 @@ use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount
 
 fn handle_count() -> u32 {
     let mut n = 0;
-    // SAFETY: валидный указатель, псевдо-дескриптор текущего процесса.
+    // SAFETY: коректний вказівник, псевдодескриптор поточного процесу.
     let _ = unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut n) };
     n
 }
@@ -31,9 +31,9 @@ fn monitor_request(audio: bool) -> CaptureRequest {
     }
 }
 
-/// Монитор: кадры идут, метки монотонны, доля нативных меток выводится в лог.
+/// Монітор: кадри йдуть, мітки монотонні, частка нативних міток виводиться в журнал.
 #[test]
-#[ignore = "нужна интерактивная сессия Windows"]
+#[ignore = "потрібна інтерактивна сесія Windows"]
 fn monitor_capture_monotonic() {
     let backend = WindowsBackend::new();
     let mut s = backend.start(monitor_request(false)).expect("start");
@@ -50,19 +50,19 @@ fn monitor_capture_monotonic() {
         }
     }
     let st = mon.stats();
-    println!("кадров {total}, нативных меток {native}, статистика {st:?}");
+    println!("кадрів {total}, нативних міток {native}, статистика {st:?}");
     assert!(
         total > 0,
-        "нет кадров (статичный экран тоже даёт первый кадр)"
+        "немає кадрів (статичний екран теж дає перший кадр)"
     );
-    assert_eq!(st.non_monotonic, 0, "метки видео не монотонны");
+    assert_eq!(st.non_monotonic, 0, "мітки відео не монотонні");
     s.stop();
 }
 
-/// Системный звук: чанки идут, метки монотонны, нет немонотонности.
-/// Разрывы допустимы только как тишина (loopback молчит без воспроизведения).
+/// Системний звук: чанки йдуть, мітки монотонні, немонотонності немає.
+/// Розриви допустимі лише як тиша (loopback мовчить без відтворення).
 #[test]
-#[ignore = "нужно воспроизведение звука"]
+#[ignore = "потрібне відтворення звуку"]
 fn system_audio_monotonic() {
     let backend = WindowsBackend::new();
     let mut s = backend
@@ -73,7 +73,7 @@ fn system_audio_monotonic() {
         .expect("start");
     let info = s.info().audio.clone().expect("audio info");
     println!(
-        "устройство {} {} Гц {} кан.",
+        "пристрій {} {} Гц {} кан.",
         info.node_name, info.sample_rate, info.channels
     );
     let rx = s.take_audio().unwrap();
@@ -88,18 +88,18 @@ fn system_audio_monotonic() {
             assert_eq!(c.samples.len(), c.frames as usize * c.channels as usize);
         }
     }
-    println!("чанков {n}, разрывов {gaps}, статистика {:?}", mon.stats());
-    assert!(n > 0, "нет звука: запустите воспроизведение");
+    println!("чанків {n}, розривів {gaps}, статистика {:?}", mon.stats());
+    assert!(n > 0, "немає звуку: запустіть відтворення");
     assert_eq!(mon.stats().non_monotonic, 0);
     s.stop();
 }
 
-/// Старт/стоп 20 раз: счётчик дескрипторов процесса не должен расти.
+/// Запуск/зупинка 20 разів: лічильник дескрипторів процесу не повинен зростати.
 #[test]
-#[ignore = "нужна интерактивная сессия Windows"]
+#[ignore = "потрібна інтерактивна сесія Windows"]
 fn start_stop_does_not_leak_handles() {
     let backend = WindowsBackend::new();
-    // Прогрев: первая сессия создаёт кеши рантайма.
+    // Прогрів: перша сесія створює кеші рантайму.
     backend.start(monitor_request(true)).expect("warmup").stop();
     let before = handle_count();
     for _ in 0..20 {
@@ -108,18 +108,18 @@ fn start_stop_does_not_leak_handles() {
         s.stop();
     }
     let after = handle_count();
-    println!("дескрипторы: до {before}, после {after}");
+    println!("дескриптори: до {before}, після {after}");
     assert!(
         after <= before + 8,
-        "утечка дескрипторов: {before} → {after}"
+        "витік дескрипторів: {before} → {after}"
     );
 }
 
-/// Закрытие захватываемого окна или отключение источника → `Ended` в статусе.
-/// Окно задаётся переменной `LUNA_TEST_HWND`; во время теста его нужно закрыть
-/// вручную (или завершить процесс, владеющий окном) в течение 20 с.
+/// Закриття захоплюваного вікна або відключення джерела → `Ended` у статусі.
+/// Вікно задається змінною `LUNA_TEST_HWND`; під час тесту його треба закрити
+/// вручну (або завершити процес, що володіє вікном) протягом 20 с.
 #[test]
-#[ignore = "ручной: нужен LUNA_TEST_HWND и закрытие окна"]
+#[ignore = "ручний: потрібні LUNA_TEST_HWND і закриття вікна"]
 fn window_close_reports_ended() {
     let hwnd: isize = std::env::var("LUNA_TEST_HWND")
         .expect("задайте LUNA_TEST_HWND")
@@ -130,7 +130,7 @@ fn window_close_reports_ended() {
         audio_pts_offset_ns: 0,
     });
     let s = backend.start(monitor_request(false)).expect("start");
-    println!("закройте окно {hwnd} в течение 20 с");
+    println!("закрийте вікно {hwnd} протягом 20 с");
     let end = Instant::now() + Duration::from_secs(20);
     while Instant::now() < end {
         if let Ok(StatusEvent::Ended { reason, .. }) =
@@ -140,13 +140,13 @@ fn window_close_reports_ended() {
             return;
         }
     }
-    panic!("событие Ended не получено");
+    panic!("подію Ended не отримано");
 }
 
-/// Изменение размера окна: размеры кадров должны смениться. Окно задаётся
-/// `LUNA_TEST_HWND`; во время теста его размер нужно изменить вручную.
+/// Зміна розміру вікна: розміри кадрів мають змінитися. Вікно задається
+/// `LUNA_TEST_HWND`; під час тесту його розмір треба змінити вручну.
 #[test]
-#[ignore = "ручной: нужен LUNA_TEST_HWND и изменение размера окна"]
+#[ignore = "ручний: потрібні LUNA_TEST_HWND і зміна розміру вікна"]
 fn window_resize_changes_frame_size() {
     let hwnd: isize = std::env::var("LUNA_TEST_HWND")
         .expect("задайте LUNA_TEST_HWND")
@@ -158,7 +158,7 @@ fn window_resize_changes_frame_size() {
     });
     let mut s = backend.start(monitor_request(false)).expect("start");
     let rx = s.take_video().unwrap();
-    println!("измените размер окна {hwnd} в течение 20 с");
+    println!("змініть розмір вікна {hwnd} протягом 20 с");
     let mut sizes = std::collections::BTreeSet::new();
     let end = Instant::now() + Duration::from_secs(20);
     while Instant::now() < end {
@@ -166,14 +166,14 @@ fn window_resize_changes_frame_size() {
             sizes.insert((f.width, f.height));
         }
     }
-    println!("размеры кадров: {sizes:?}");
-    assert!(sizes.len() >= 2, "размер кадра не менялся");
+    println!("розміри кадрів: {sizes:?}");
+    assert!(sizes.len() >= 2, "розмір кадру не змінювався");
 }
 
-/// Длительный захват (по умолчанию 10 минут, `LUNA_SOAK_SECS`): без немонотонности,
-/// без сбросов, дрейф метки звука относительно числа сэмплов — в лог.
+/// Тривале захоплення (за замовчуванням 10 хвилин, `LUNA_SOAK_SECS`): без немонотонності,
+/// без скидань, дрейф мітки звуку відносно кількості семплів — у журнал.
 #[test]
-#[ignore = "долгий: LUNA_SOAK_SECS (по умолчанию 600) и звук на фоне"]
+#[ignore = "довгий: LUNA_SOAK_SECS (за замовчуванням 600) і звук на тлі"]
 fn soak() {
     let secs: u64 = std::env::var("LUNA_SOAK_SECS")
         .ok()
@@ -201,11 +201,11 @@ fn soak() {
         }
     }
     println!(
-        "видео {:?}\nзвук {:?}\nсбросов {dropped}",
+        "відео {:?}\nзвук {:?}\nскидань {dropped}",
         vm.stats(),
         am.stats()
     );
     assert_eq!(vm.stats().non_monotonic, 0);
     assert_eq!(am.stats().non_monotonic, 0);
-    assert_eq!(dropped, 0, "потребитель не успевал");
+    assert_eq!(dropped, 0, "споживач не встигав");
 }

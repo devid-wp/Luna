@@ -30,6 +30,10 @@
   };
 
   const CONNECT_FAILED = "Не вдалося підключитися до вчителя. Перевірте Wi-Fi і спробуйте ще раз.";
+  // З'єднання відхилено до відкриття: посилання застаріло (нове заняття) або немає Wi-Fi.
+  const LINK_REJECTED =
+    "Не вдалося підключитися до заняття. Перевірте Wi-Fi. Якщо вчитель почав заняття заново, відскануйте новий QR-код.";
+  const NO_TOKEN = "У посиланні бракує коду заняття. Відскануйте QR-код на екрані вчителя.";
   const GREETING = (name) => `Вітаємо, ${name}!`;
 
   // Стани плеєра: заголовок і підказка.
@@ -51,6 +55,29 @@
     error: { title: "Не вдалося отримати демонстрацію", hint: "" },
   };
 
+  // Параметри фрагмента адреси (після «#»): `k` — токен заняття з QR-коду,
+  // `stats` — діагностика якості. Фрагмент браузер не надсилає в HTTP-запитах.
+  const HASH = (() => {
+    const out = {};
+    for (const part of String(location.hash || "").replace(/^#/, "").split("&")) {
+      if (!part) continue;
+      const eq = part.indexOf("=");
+      const key = eq < 0 ? part : part.slice(0, eq);
+      let value = "";
+      try {
+        value = eq < 0 ? "" : decodeURIComponent(part.slice(eq + 1));
+      } catch { /* пошкоджений фрагмент — параметр ігнорується */ }
+      out[key] = value;
+    }
+    return out;
+  })();
+  // Токен перевіряє сервер; тут лише відкидаємо явно некоректне значення.
+  const TOKEN = /^[0-9a-f]{32}$/.test(HASH.k || "") ? HASH.k : null;
+
+  // Діагностика якості (лише з адресою «…#stats»): що браузер справді показує.
+  const QUALITY_TEXT = (q) =>
+    `Показ ${q.render} кадр/с · декодування ${q.decode} кадр/с · втрати ${q.loss}% · ${q.size} · ${q.mbps} Мбіт/с`;
+
   const PLAYER_TEXT = {
     mute: "Вимкнути звук",
     unmute: "Увімкнути звук",
@@ -60,7 +87,7 @@
 
   const WATCH_ERROR_HINT = {
     unsupported: "Цей браузер не підтримує перегляд демонстрації. Спробуйте Chrome, Safari, Firefox або Edge.",
-    media: ERROR_TEXT.media_unavailable + " Перевірте, що пристрій у тій самій Wi-Fi мережі.",
+    media: ERROR_TEXT.media_unavailable + " Перевірте Wi-Fi та доступність UDP для WebRTC. Спробуйте мережу Luna замість шкільної та повторіть підключення.",
     timeout: "Комп’ютер учителя не відповів. Перевірте Wi-Fi і спробуйте ще раз.",
     playback: "Браузер не зміг показати відео. Спробуйте ще раз або оновіть сторінку.",
   };
@@ -97,6 +124,7 @@
   const volumeInput = $("volume");
   const audioNote = $("audio-note");
   const fullscreenButton = $("fullscreen-button");
+  const qualityEl = $("quality");
 
   let socket = null;
   let joinedName = null; // ім'я після першого успішного приєднання
@@ -179,6 +207,94 @@
       stageHint.hidden = !h;
     }
     if (isPlaying) updateAudioUi();
+    if (isPlaying) startQuality();
+    else stopQuality();
+  }
+
+  // ---- якість перегляду ----
+  // Раз на 2 с: скільки кадрів браузер справді показав (requestVideoFrameCallback),
+  // декодував, втратив і відкинув. Звіт іде вчителю (у журнал Luna) — так видно
+  // реальну плавність на телефоні, а не лише те, що пакети надходять.
+  const QUALITY_MS = (typeof window !== "undefined" && window.LUNA_QUALITY_MS) || 2000;
+  const quality = { timer: null, shown: 0, rvfc: false, last: null };
+
+  function countShown() {
+    if (!quality.rvfc) return;
+    quality.shown += 1;
+    video.requestVideoFrameCallback(countShown);
+  }
+
+  function startQuality() {
+    if (quality.timer) return;
+    quality.shown = 0;
+    quality.last = null;
+    quality.rvfc = typeof video.requestVideoFrameCallback === "function";
+    if (quality.rvfc) video.requestVideoFrameCallback(countShown);
+    quality.timer = setInterval(reportQuality, QUALITY_MS);
+  }
+
+  function stopQuality() {
+    clearInterval(quality.timer);
+    quality.timer = null;
+    quality.rvfc = false;
+    if (qualityEl) qualityEl.hidden = true;
+  }
+
+  const decimal = (v, digits) => v.toFixed(digits).replace(".", ",");
+
+  async function reportQuality() {
+    const pc = watch.pc;
+    if (!pc || stage !== "playing") return;
+    let inbound = null;
+    try {
+      (await pc.getStats()).forEach((r) => {
+        if (r.type === "inbound-rtp" && r.kind === "video") inbound = r;
+      });
+    } catch { /* статистика недоступна */ }
+    const pq = typeof video.getVideoPlaybackQuality === "function" ? video.getVideoPlaybackQuality() : null;
+    const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+    const now = {
+      t: Date.now(),
+      shown: quality.shown,
+      decoded: num(inbound && inbound.framesDecoded),
+      lost: num(inbound && inbound.packetsLost),
+      received: num(inbound && inbound.packetsReceived),
+      bytes: num(inbound && inbound.bytesReceived),
+      total: num(pq && pq.totalVideoFrames),
+      dropped: num(pq && pq.droppedVideoFrames),
+    };
+    const prev = quality.last;
+    quality.last = now;
+    if (!prev) return;
+    const dt = (now.t - prev.t) / 1000;
+    if (dt <= 0) return;
+    const delta = (k) => (now[k] !== null && prev[k] !== null ? Math.max(0, now[k] - prev[k]) : 0);
+    // Без requestVideoFrameCallback — оцінка з getVideoPlaybackQuality (показані = усі − відкинуті).
+    const rendered = quality.rvfc ? delta("shown") : Math.max(0, delta("total") - delta("dropped"));
+    const report = {
+      type: "viewer_stats",
+      render_fps: rendered / dt,
+      decode_fps: delta("decoded") / dt,
+      frames_dropped: delta("dropped"),
+      packets_lost: delta("lost"),
+      packets_received: delta("received"),
+      jitter_ms: (num(inbound && inbound.jitter) || 0) * 1000,
+      kbps: (delta("bytes") * 8) / 1000 / dt,
+      width: video.videoWidth || 0,
+      height: video.videoHeight || 0,
+    };
+    send(report);
+    if (qualityEl && "stats" in HASH) {
+      const packets = report.packets_lost + report.packets_received;
+      qualityEl.textContent = QUALITY_TEXT({
+        render: decimal(report.render_fps, 1),
+        decode: decimal(report.decode_fps, 1),
+        loss: decimal(packets ? (report.packets_lost / packets) * 100 : 0, 1),
+        size: `${report.width}×${report.height}`,
+        mbps: decimal(report.kbps / 1000, 1),
+      });
+      qualityEl.hidden = false;
+    }
   }
 
   function updateAudioUi() {
@@ -524,11 +640,20 @@
   // ---- з'єднання із сервером ----
 
   function connect(name) {
+    if (!TOKEN) {
+      setStatus("idle");
+      setBusy(false);
+      showError(NO_TOKEN);
+      return;
+    }
     const scheme = location.protocol === "https:" ? "wss" : "ws";
-    const ws = new WebSocket(`${scheme}://${location.host}/ws`);
+    // Токен — лише в адресі встановлення з'єднання; у повідомленнях він не передається.
+    const ws = new WebSocket(`${scheme}://${location.host}/ws?k=${TOKEN}`);
     socket = ws;
+    let opened = false;
 
     ws.addEventListener("open", () => {
+      opened = true;
       const message = { type: "join", name };
       const hint = deviceHint();
       if (hint) message.hints = { device_type: hint };
@@ -561,7 +686,7 @@
       } else {
         setStatus("offline");
         setBusy(false);
-        if (errorEl.hidden) showError(CONNECT_FAILED);
+        if (errorEl.hidden) showError(opened ? CONNECT_FAILED : LINK_REJECTED);
       }
     });
   }
@@ -672,4 +797,5 @@
   }
   setStage("waiting");
   setStatus("idle");
+  if (!TOKEN) showError(NO_TOKEN);
 })();

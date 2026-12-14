@@ -1,11 +1,11 @@
-//! Системный звук: WASAPI loopback render-эндпоинта по умолчанию.
+//! Системний звук: WASAPI loopback типової render-кінцевої точки.
 //!
-//! Отдельный поток `luna-wasapi` (MTA). Метка пакета — QPC-позиция первого кадра
-//! из `IAudioCaptureClient::GetBuffer` (единицы 100 нс, домен QPC), качество
-//! `Native`. Поправка на задержку устройства вывода НЕ добавляется (нет измерений
-//! на Windows); при необходимости задаётся `WindowsOptions::audio_pts_offset_ns`.
+//! Окремий потік `luna-wasapi` (MTA). Мітка пакета — QPC-позиція першого кадру
+//! з `IAudioCaptureClient::GetBuffer` (одиниці 100 нс, домен QPC), якість
+//! `Native`. Поправка на затримку пристрою виведення НЕ додається (немає вимірювань
+//! на Windows); за потреби задається `WindowsOptions::audio_pts_offset_ns`.
 //!
-//! Микрофон не используется: активируется только `eRender`-эндпоинт с флагом
+//! Мікрофон не використовується: активується лише `eRender`-кінцева точка з прапорцем
 //! `AUDCLNT_STREAMFLAGS_LOOPBACK`.
 
 use std::sync::Arc;
@@ -41,10 +41,10 @@ use crate::clock::now_ns;
 use crate::convert::{SampleFormat, append_f32, hns_to_ns, plausible_native_pts};
 
 const AUDIO_QUEUE: usize = 256;
-/// Как часто проверять, не сменилось ли устройство вывода по умолчанию.
+/// Як часто перевіряти, чи не змінився типовий пристрій виведення.
 const DEVICE_POLL: Duration = Duration::from_millis(500);
-/// Разрыв между концом предыдущего пакета и началом следующего, начиная с которого
-/// ставим `discontinuity` (loopback молчит, пока ничего не играет).
+/// Розрив між кінцем попереднього пакета й початком наступного, починаючи з якого
+/// ставимо `discontinuity` (loopback мовчить, поки нічого не грає).
 const GAP_NS: i64 = 20_000_000;
 
 pub(crate) struct Started {
@@ -83,7 +83,7 @@ struct Fmt {
     sample: SampleFormat,
 }
 
-/// Открытое соединение с одним эндпоинтом.
+/// Відкрите з'єднання з однією кінцевою точкою.
 struct Conn {
     client: IAudioClient,
     capture: IAudioCaptureClient,
@@ -94,17 +94,17 @@ struct Conn {
 
 impl Drop for Conn {
     fn drop(&mut self) {
-        // SAFETY: client валиден; Stop на уже остановленном клиенте безвреден.
+        // SAFETY: client коректний; Stop на вже зупиненому клієнті нешкідливий.
         let _ = unsafe { self.client.Stop() };
         if let Some(h) = self.event.take() {
-            // SAFETY: дескриптор создан нами через CreateEventW и закрывается один раз.
+            // SAFETY: дескриптор створено нами через CreateEventW, і закривається він один раз.
             let _ = unsafe { CloseHandle(h) };
         }
     }
 }
 
 fn device_id(dev: &IMMDevice) -> Result<String> {
-    // SAFETY: GetId возвращает строку, выделенную COM; освобождаем CoTaskMemFree.
+    // SAFETY: GetId повертає рядок, виділений COM; звільняємо CoTaskMemFree.
     unsafe {
         let p: PWSTR = dev.GetId().map_err(be("IMMDevice::GetId"))?;
         let s = p.to_string().unwrap_or_default();
@@ -114,13 +114,13 @@ fn device_id(dev: &IMMDevice) -> Result<String> {
 }
 
 fn default_render() -> Result<(IMMDeviceEnumerator, IMMDevice)> {
-    // SAFETY: стандартная активация COM-класса.
+    // SAFETY: стандартна активація COM-класу.
     let en: IMMDeviceEnumerator =
         unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
             .map_err(be("MMDeviceEnumerator"))?;
-    // SAFETY: en валиден.
+    // SAFETY: en коректний.
     let dev = unsafe { en.GetDefaultAudioEndpoint(eRender, eConsole) }.map_err(|e| {
-        // E_NOTFOUND: нет устройств вывода.
+        // E_NOTFOUND: немає пристроїв виведення.
         if e.code().0 as u32 == 0x8007_0490 {
             CaptureError::NoAudioSink
         } else {
@@ -131,8 +131,8 @@ fn default_render() -> Result<(IMMDeviceEnumerator, IMMDevice)> {
 }
 
 fn parse_format(p: *const WAVEFORMATEX) -> Result<Fmt> {
-    // SAFETY: p — результат GetMixFormat, валиден до CoTaskMemFree; WAVEFORMATEX
-    // упакованная структура, поэтому поля читаем копированием (read_unaligned).
+    // SAFETY: p — результат GetMixFormat, коректний до CoTaskMemFree; WAVEFORMATEX —
+    // упакована структура, тому поля читаємо копіюванням (read_unaligned).
     unsafe {
         let wf = std::ptr::read_unaligned(p);
         let (tag, bits, rate, channels) = (
@@ -150,7 +150,7 @@ fn parse_format(p: *const WAVEFORMATEX) -> Result<Fmt> {
         };
         let sample = SampleFormat::from_wave(bits, float).ok_or_else(|| {
             CaptureError::Unsupported(format!(
-                "формат микширования {bits} бит (float={float}) не поддержан"
+                "формат мікшування {bits} біт (float={float}) не підтримується"
             ))
         })?;
         Ok(Fmt {
@@ -163,29 +163,29 @@ fn parse_format(p: *const WAVEFORMATEX) -> Result<Fmt> {
 
 fn connect(dev: &IMMDevice) -> Result<Conn> {
     let id = device_id(dev)?;
-    // SAFETY: dev валиден; Activate создаёт IAudioClient.
+    // SAFETY: dev коректний; Activate створює IAudioClient.
     let client: IAudioClient = unsafe { dev.Activate(CLSCTX_ALL, None) }.map_err(be("Activate"))?;
-    // SAFETY: client валиден; формат освобождаем после Initialize.
+    // SAFETY: client коректний; формат звільняємо після Initialize.
     let wf = unsafe { client.GetMixFormat() }.map_err(be("GetMixFormat"))?;
     let fmt = parse_format(wf);
     let fmt = match fmt {
         Ok(f) => f,
         Err(e) => {
-            // SAFETY: wf выделен COM.
+            // SAFETY: wf виділено COM.
             unsafe { CoTaskMemFree(Some(wf as *const _)) };
             return Err(e);
         }
     };
 
-    // Сначала режим по событию (Windows 10+). Если loopback+event не поддержан —
-    // откат на опрос; какой режим сработал, пишем в лог.
+    // Спершу режим за подіями (Windows 10+). Якщо loopback+event не підтримується —
+    // відкат на опитування; який режим спрацював, пишемо в журнал.
     let try_init = |flags| {
-        // SAFETY: wf валиден до CoTaskMemFree ниже.
+        // SAFETY: wf коректний до CoTaskMemFree нижче.
         unsafe {
             client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
                 flags,
-                0, // длительность буфера: по умолчанию для общего режима
+                0, // тривалість буфера: типова для спільного режиму
                 0,
                 wf,
                 None,
@@ -196,12 +196,12 @@ fn connect(dev: &IMMDevice) -> Result<Conn> {
     let mut res = try_init(AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK);
     let mut client = client;
     if res.is_ok() {
-        // SAFETY: параметры валидны.
+        // SAFETY: параметри коректні.
         match unsafe { CreateEventW(None, false, false, None) } {
             Ok(h) => {
-                // SAFETY: client инициализирован с EVENTCALLBACK.
+                // SAFETY: client ініціалізовано з EVENTCALLBACK.
                 if let Err(e) = unsafe { client.SetEventHandle(h) } {
-                    // SAFETY: h создан выше.
+                    // SAFETY: h створено вище.
                     let _ = unsafe { CloseHandle(h) };
                     res = Err(e);
                 } else {
@@ -212,9 +212,9 @@ fn connect(dev: &IMMDevice) -> Result<Conn> {
         }
     }
     if res.is_err() {
-        debug!("loopback+event недоступен ({res:?}), откат на опрос");
-        // Инициализированный клиент повторно не инициализируется — берём новый.
-        // SAFETY: см. выше.
+        debug!("loopback+event недоступний ({res:?}), відкат на опитування");
+        // Ініціалізований клієнт повторно не ініціалізується — беремо новий.
+        // SAFETY: див. вище.
         client = unsafe { dev.Activate(CLSCTX_ALL, None) }.map_err(be("Activate"))?;
         res = unsafe {
             client.Initialize(
@@ -227,13 +227,13 @@ fn connect(dev: &IMMDevice) -> Result<Conn> {
             )
         };
     }
-    // SAFETY: wf выделен COM и больше не нужен.
+    // SAFETY: wf виділено COM, і він більше не потрібен.
     unsafe { CoTaskMemFree(Some(wf as *const _)) };
     res.map_err(be("IAudioClient::Initialize (loopback)"))?;
 
-    // SAFETY: client инициализирован.
+    // SAFETY: client ініціалізовано.
     let capture: IAudioCaptureClient = unsafe { client.GetService() }.map_err(be("GetService"))?;
-    // SAFETY: client инициализирован.
+    // SAFETY: client ініціалізовано.
     unsafe { client.Start() }.map_err(be("IAudioClient::Start"))?;
     Ok(Conn {
         client,
@@ -253,7 +253,7 @@ pub(crate) fn start(options: &WindowsOptions, status: Sender<StatusEvent>) -> Re
     let join = thread::Builder::new()
         .name("luna-wasapi".into())
         .spawn(move || {
-            // SAFETY: вызов без указателей; парный CoUninitialize ниже.
+            // SAFETY: виклик без вказівників; парний CoUninitialize нижче.
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             let first = default_render().and_then(|(_, dev)| connect(&dev));
             match first {
@@ -272,10 +272,10 @@ pub(crate) fn start(options: &WindowsOptions, status: Sender<StatusEvent>) -> Re
                     let _ = ready_tx.send(Err(e));
                 }
             }
-            // SAFETY: парный к CoInitializeEx на этом потоке.
+            // SAFETY: парний до CoInitializeEx на цьому потоці.
             unsafe { CoUninitialize() };
         })
-        .map_err(be("поток luna-wasapi"))?;
+        .map_err(be("потік luna-wasapi"))?;
     match ready_rx.recv() {
         Ok(Ok(info)) => Ok(Started {
             info,
@@ -289,13 +289,13 @@ pub(crate) fn start(options: &WindowsOptions, status: Sender<StatusEvent>) -> Re
             let _ = join.join();
             Err(e)
         }
-        Err(_) => Err(CaptureError::Backend("поток luna-wasapi завершился".into())),
+        Err(_) => Err(CaptureError::Backend("потік luna-wasapi завершився".into())),
     }
 }
 
 enum Pump {
     Ok,
-    /// Устройство пропало/изменено — нужно переподключение.
+    /// Пристрій зник/змінився — потрібне перепідключення.
     Reconnect,
     Fatal(String),
 }
@@ -304,7 +304,7 @@ struct Emit<'a> {
     offset: i64,
     seq: u64,
     dropped: u64,
-    /// Конец предыдущего пакета (pts + длительность), для обнаружения разрывов.
+    /// Кінець попереднього пакета (pts + тривалість), для виявлення розривів.
     expected_next: Option<i64>,
     force_discontinuity: bool,
     tx: &'a SyncSender<AudioChunk>,
@@ -328,10 +328,10 @@ fn run(
         status,
     };
     let mut last_poll = Instant::now();
-    let mut reason = String::from("остановлено");
+    let mut reason = String::from("зупинено");
     while !stop.load(Ordering::Acquire) {
         match conn.event {
-            // SAFETY: h — живой event-дескриптор соединения.
+            // SAFETY: h — живий event-дескриптор з'єднання.
             Some(h) => {
                 let _ = unsafe { WaitForSingleObject(h, 50) } == WAIT_OBJECT_0;
             }
@@ -352,7 +352,7 @@ fn run(
         }
         if !reconnect && last_poll.elapsed() >= DEVICE_POLL {
             last_poll = Instant::now();
-            // Смена устройства вывода по умолчанию: сравниваем идентификатор.
+            // Зміна типового пристрою виведення: порівнюємо ідентифікатор.
             if let Ok((_, dev)) = default_render()
                 && device_id(&dev).is_ok_and(|id| id != conn.device_id)
             {
@@ -362,12 +362,12 @@ fn run(
         if reconnect {
             match default_render().and_then(|(_, dev)| connect(&dev)) {
                 Ok(c) => {
-                    debug!("переподключение loopback: {}", c.device_id);
+                    debug!("перепідключення loopback: {}", c.device_id);
                     if c.fmt.rate != conn.fmt.rate || c.fmt.channels != conn.fmt.channels {
-                        // Формат потока в контракте фиксируется при старте: чанки
-                        // другого формата потребитель не ожидает.
+                        // Формат потоку в контракті фіксується під час запуску: чанків
+                        // іншого формату споживач не очікує.
                         let msg = format!(
-                            "формат нового устройства {} Гц/{} кан. отличается от исходного {} Гц/{} кан.",
+                            "формат нового пристрою {} Гц/{} кан. відрізняється від початкового {} Гц/{} кан.",
                             c.fmt.rate, c.fmt.channels, conn.fmt.rate, conn.fmt.channels
                         );
                         warn!("{msg}");
@@ -383,7 +383,7 @@ fn run(
                 Err(e) => {
                     let _ = status.send(StatusEvent::Ended {
                         stream: StreamKind::Audio,
-                        reason: format!("устройство вывода недоступно: {e}"),
+                        reason: format!("пристрій виведення недоступний: {e}"),
                     });
                     return;
                 }
@@ -395,7 +395,7 @@ fn run(
 
 fn pump(conn: &Conn, em: &mut Emit<'_>) -> Pump {
     loop {
-        // SAFETY: capture валиден, пока жив Conn.
+        // SAFETY: capture коректний, поки живий Conn.
         let avail = match unsafe { conn.capture.GetNextPacketSize() } {
             Ok(n) => n,
             Err(e) if e.code() == AUDCLNT_E_DEVICE_INVALIDATED => return Pump::Reconnect,
@@ -407,7 +407,7 @@ fn pump(conn: &Conn, em: &mut Emit<'_>) -> Pump {
         let mut data: *mut u8 = std::ptr::null_mut();
         let (mut frames, mut flags) = (0u32, 0u32);
         let (mut devpos, mut qpc) = (0u64, 0u64);
-        // SAFETY: все указатели — валидные локальные.
+        // SAFETY: усі вказівники — коректні локальні.
         if let Err(e) = unsafe {
             conn.capture.GetBuffer(
                 &mut data,
@@ -428,12 +428,12 @@ fn pump(conn: &Conn, em: &mut Emit<'_>) -> Pump {
         if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
             samples.resize(n, 0.0);
         } else {
-            // SAFETY: WASAPI гарантирует frames*nBlockAlign валидных байт до ReleaseBuffer.
+            // SAFETY: WASAPI гарантує frames*nBlockAlign коректних байтів до ReleaseBuffer.
             let bytes =
                 unsafe { std::slice::from_raw_parts(data, n * conn.fmt.sample.bytes_per_sample()) };
             append_f32(bytes, conn.fmt.sample, &mut samples);
         }
-        // SAFETY: парный к GetBuffer, число кадров то же.
+        // SAFETY: парний до GetBuffer, кількість кадрів та сама.
         let _ = unsafe { conn.capture.ReleaseBuffer(frames) };
 
         let dur = frames as i64 * 1_000_000_000 / conn.fmt.rate.max(1) as i64;
@@ -449,7 +449,7 @@ fn pump(conn: &Conn, em: &mut Emit<'_>) -> Pump {
                 },
             }
         } else {
-            // Момент выборки пакета минус его длительность — лучшая оценка без метки.
+            // Момент вибирання пакета мінус його тривалість — найкраща оцінка без мітки.
             Timestamp {
                 pts_ns: arrival - dur + em.offset,
                 quality: TimestampQuality::Arrival,

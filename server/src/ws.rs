@@ -25,6 +25,7 @@ pub async fn handle(mut socket: WebSocket, session: Session, user_agent: Option<
         return;
     };
 
+    tracing::info!(participant=%membership.participant().id,"Учень приєднався через WebSocket");
     let welcome = ServerMessage::Welcome {
         session_id: session.id(),
         participant_id: membership.participant().id,
@@ -47,7 +48,12 @@ pub async fn handle(mut socket: WebSocket, session: Session, user_agent: Option<
         tokio::select! {
             frame = socket.recv() => {
                 match frame {
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Err(error)) => {
+                        tracing::warn!(%error,"Помилка WebSocket");
+                        session.report_network_error("Зв’язок з учнем через WebSocket перервано. Перевірте Wi-Fi.");
+                        break;
+                    }
                     Some(Ok(Message::Text(text))) => {
                         last_seen = Instant::now();
                         let reply = match serde_json::from_str::<ClientMessage>(&text) {
@@ -55,11 +61,18 @@ pub async fn handle(mut socket: WebSocket, session: Session, user_agent: Option<
                                 ServerMessage::Error { code: ErrorCode::AlreadyJoined }
                             }
                             Ok(ClientMessage::RtcOffer { sdp }) => {
+                                tracing::info!(participant=%membership.participant().id,"WebSocket отримав пропозицію WebRTC");
                                 rtc_offer(&session, membership.participant().id, sdp).await
                             }
                             Ok(ClientMessage::RtcStop) => {
                                 if let Some(gateway) = session.gateway() {
                                     gateway.close(membership.participant().id);
+                                }
+                                continue;
+                            }
+                            Ok(ClientMessage::ViewerStats(stats)) => {
+                                if let Some(gateway) = session.gateway() {
+                                    gateway.viewer_stats(membership.participant().id, stats);
                                 }
                                 continue;
                             }
@@ -99,6 +112,7 @@ pub async fn handle(mut socket: WebSocket, session: Session, user_agent: Option<
             }
             _ = ping.tick() => {
                 if last_seen.elapsed() > IDLE_TIMEOUT {
+                    session.report_network_error("Учень перестав відповідати через WebSocket.");
                     tracing::info!(participant = %membership.participant().id, "з'єднання неактивне, відключаю");
                     break;
                 }
@@ -154,7 +168,11 @@ async fn join_phase(
                         }
                     }
                 }
-                Ok(ClientMessage::RtcOffer { .. } | ClientMessage::RtcStop) => {
+                Ok(
+                    ClientMessage::RtcOffer { .. }
+                    | ClientMessage::RtcStop
+                    | ClientMessage::ViewerStats(_),
+                ) => {
                     if send_error(socket, ErrorCode::NotJoined).await.is_err() {
                         return None;
                     }
@@ -190,13 +208,22 @@ async fn rtc_offer(
         return error(ErrorCode::ShareNotActive);
     }
     let Some(gateway) = session.gateway() else {
+        session.report_network_error("Медіашлюз WebRTC недоступний. Перезапустіть демонстрацію.");
         return error(ErrorCode::MediaUnavailable);
     };
     match timeout(ANSWER_TIMEOUT, gateway.answer(participant, sdp)).await {
-        Ok(Ok(sdp)) => ServerMessage::RtcAnswer { sdp },
+        Ok(Ok(sdp)) => {
+            tracing::info!(%participant,"Відповідь WebRTC готова для WebSocket");
+            ServerMessage::RtcAnswer { sdp }
+        }
         Ok(Err(MediaError::NotLive)) => error(ErrorCode::ShareNotActive),
         Ok(Err(MediaError::BadOffer)) => error(ErrorCode::BadOffer),
-        Ok(Err(MediaError::Unavailable)) | Err(_) => error(ErrorCode::MediaUnavailable),
+        Ok(Err(MediaError::Unavailable)) | Err(_) => {
+            session.report_network_error(
+                "Не вдалося узгодити WebRTC. Перевірте мережу та доступність UDP.",
+            );
+            error(ErrorCode::MediaUnavailable)
+        }
     }
 }
 

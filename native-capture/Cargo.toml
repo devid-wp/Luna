@@ -1,5 +1,5 @@
-# Отдельный воркспейс: прототип нативного захвата не входит в воркспейс Luna
-# и не изменяет существующие крейты (protocol/core/server/desktop).
+# Окремий workspace: прототип нативного захоплення не входить до workspace Luna
+# і не змінює наявних крейтів (protocol/core/server/desktop).
 [workspace]
 resolver = "3"
 members = ["crates/luna-capture-api", "crates/luna-capture-linux", "crates/luna-capture-probe", "crates/luna-capture-testsource", "crates/luna-capture-windows", "crates/luna-capture-wintest"]

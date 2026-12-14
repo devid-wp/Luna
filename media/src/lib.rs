@@ -15,8 +15,10 @@ mod audio;
 mod hub;
 mod peers;
 mod sdp;
-mod video;
+pub mod stats;
+pub mod video;
 
 pub use audio::{AudioEncoder, OPUS_FRAME};
 pub use hub::{Broadcast, MediaHub, MediaSink, NullBroadcast, Settings};
-pub use video::{VideoEncoder, VideoLimits};
+pub use stats::{StatsSnapshot, ViewersSummary};
+pub use video::{VideoEncoder, VideoLimits, VideoProfile};

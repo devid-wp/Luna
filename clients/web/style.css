@@ -164,3 +164,16 @@ button.secondary { background: transparent; color: inherit; border: 1px solid cu
 @media (orientation: landscape) and (max-height: 32rem) {
   .player { max-height: calc(100dvh - 5rem); }
 }
+
+/* Діагностика якості (адреса «…#stats»). */
+.quality {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font: 12px/1.3 ui-monospace, monospace;
+  pointer-events: none;
+}

@@ -1,4 +1,4 @@
-//! Публичный backend: сборка сессии из видео- и аудио-воркеров.
+//! Публічний backend: складання сесії з відео- й аудіо-воркерів.
 
 use std::sync::mpsc;
 
@@ -9,27 +9,27 @@ use luna_capture_api::{
 
 use crate::{audio, video};
 
-/// Что захватывать. Системный выбор окна/монитора (picker) требует окна-владельца.
+/// Що захоплювати. Системний вибір вікна/монітора (picker) потребує вікна-власника.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WindowsTarget {
-    /// Основной монитор без диалога.
+    /// Основний монітор без діалогу.
     #[default]
     PrimaryMonitor,
-    /// Монитор по `HMONITOR` (значение как `isize`).
+    /// Монітор за `HMONITOR` (значення як `isize`).
     Monitor(isize),
-    /// Окно по `HWND` (значение как `isize`).
+    /// Вікно за `HWND` (значення як `isize`).
     Window(isize),
-    /// Системный диалог выбора `GraphicsCapturePicker`; `owner` — `HWND` окна
-    /// приложения, чей поток обслуживает очередь сообщений.
+    /// Системний діалог вибору `GraphicsCapturePicker`; `owner` — `HWND` вікна
+    /// застосунку, чий потік обслуговує чергу повідомлень.
     Picker { owner: isize },
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WindowsOptions {
     pub target: WindowsTarget,
-    /// Сдвиг `pts` звука, нс. **0 по умолчанию**: поправка на задержку устройства
-    /// вывода не подтверждена измерениями на Windows (см. docs/WINDOWS_PLAN.md).
-    /// Значение появляется только по результатам физического измерения.
+    /// Зсув `pts` звуку, нс. **0 за замовчуванням**: поправку на затримку пристрою
+    /// виведення не підтверджено вимірюваннями на Windows (див. docs/WINDOWS_PLAN.md).
+    /// Значення з'являється лише за результатами фізичного вимірювання.
     pub audio_pts_offset_ns: i64,
 }
 
@@ -68,7 +68,7 @@ impl CaptureBackend for WindowsBackend {
     fn info(&self) -> BackendInfo {
         BackendInfo {
             id: "windows-wgc-wasapi",
-            description: "Windows Graphics Capture + Direct3D 11 (видео), WASAPI loopback (звук)",
+            description: "Windows Graphics Capture + Direct3D 11 (відео), WASAPI loopback (звук)",
             clock: ClockDomain::WindowsQpc,
             capabilities: Capabilities {
                 video_monitor: true,
@@ -80,11 +80,11 @@ impl CaptureBackend for WindowsBackend {
         }
     }
 
-    /// Блокирует поток: при `WindowsTarget::Picker` — до выбора в диалоге. Из
-    /// async-кода вызывать через `spawn_blocking`.
+    /// Блокує потік: за `WindowsTarget::Picker` — до вибору в діалозі. З
+    /// async-коду викликати через `spawn_blocking`.
     fn start(&self, request: CaptureRequest) -> Result<CaptureSession> {
         if request.video.is_none() && request.audio.is_none() {
-            return Err(CaptureError::Unsupported("запрос без видео и звука".into()));
+            return Err(CaptureError::Unsupported("запит без відео й звуку".into()));
         }
         let (status_tx, status_rx) = mpsc::channel();
         let mut info = SessionInfo {
@@ -113,7 +113,7 @@ impl CaptureBackend for WindowsBackend {
                     handle.audio = Some(s.worker);
                 }
                 Err(e) => {
-                    handle.stop(); // видео уже запущено — не оставляем его работать
+                    handle.stop(); // відео вже запущено — не залишаємо його працювати
                     return Err(e);
                 }
             }

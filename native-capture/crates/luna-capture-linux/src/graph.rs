@@ -1,5 +1,5 @@
-//! Снимок графа PipeWire (узлы и связи) — нужен, чтобы **доказать**, что
-//! аудиопоток подключён к монитору устройства вывода, а не к микрофону.
+//! Знімок графа PipeWire (вузли й зв'язки) — потрібен, щоб **довести**, що
+//! аудіопотік підключено до монітора пристрою виведення, а не до мікрофона.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -12,7 +12,7 @@ use pw::spa::param::ParamType;
 use pw::spa::pod::{Value, deserialize::PodDeserializer};
 use pw::{context::ContextRc, core::CoreRc, main_loop::MainLoopRc, node::Node, types::ObjectType};
 
-/// Задержка пути «вход sink → устройство» (`SPA_PARAM_Latency`, направление Input).
+/// Затримка шляху «вхід sink → пристрій» (`SPA_PARAM_Latency`, напрямок Input).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct SinkLatency {
     pub max_ns: i64,
@@ -21,7 +21,7 @@ pub(crate) struct SinkLatency {
 }
 
 impl SinkLatency {
-    /// Полная задержка при текущем размере цикла графа.
+    /// Повна затримка за поточного розміру циклу графа.
     pub fn total_ns(&self, quantum_frames: u32, rate: u32) -> i64 {
         let rate = rate.max(1) as f64;
         self.max_ns
@@ -59,7 +59,7 @@ pub(crate) struct Graph {
     pub nodes: HashMap<u32, NodeMeta>,
     /// link id -> (output node, input node)
     pub links: HashMap<u32, (u32, u32)>,
-    /// Задержка вывода для узлов `Audio/Sink`.
+    /// Затримка виведення для вузлів `Audio/Sink`.
     pub sink_latency: HashMap<u32, SinkLatency>,
 }
 
@@ -71,7 +71,7 @@ impl Graph {
             .count()
     }
 
-    /// Узлы, из которых данные текут в `input_node`.
+    /// Вузли, з яких дані течуть у `input_node`.
     pub fn producers_of(&self, input_node: u32) -> Vec<(u32, NodeMeta)> {
         self.links
             .values()
@@ -81,7 +81,7 @@ impl Graph {
     }
 }
 
-/// Живая подписка на реестр. Держите, пока нужен актуальный граф.
+/// Жива підписка на реєстр. Тримайте, поки потрібен актуальний граф.
 pub(crate) struct GraphWatcher {
     pub graph: Rc<RefCell<Graph>>,
     _registry: pw::registry::RegistryRc,
@@ -107,7 +107,7 @@ impl GraphWatcher {
                             && let Some(reg) = reg_weak.upgrade()
                             && let Ok(node) = reg.bind::<Node, _>(obj)
                         {
-                            // Следим за задержкой вывода: у Bluetooth она меняется.
+                            // Стежимо за затримкою виведення: у Bluetooth вона змінюється.
                             let (g, id) = (g_add.clone(), obj.id);
                             let l = node
                                 .add_listener_local()
@@ -163,8 +163,8 @@ impl GraphWatcher {
     }
 }
 
-/// Прогоняет цикл, пока сервер не ответит на `sync` (все события реестра
-/// до этой точки уже обработаны).
+/// Проганяє цикл, доки сервер не відповість на `sync` (усі події реєстру
+/// до цієї точки вже оброблено).
 pub(crate) fn roundtrip(main_loop: &MainLoopRc, core: &CoreRc, timeout: Duration) -> Result<()> {
     let done = Rc::new(Cell::new(false));
     let d = done.clone();
@@ -182,7 +182,7 @@ pub(crate) fn roundtrip(main_loop: &MainLoopRc, core: &CoreRc, timeout: Duration
     while !done.get() {
         if Instant::now() > deadline {
             return Err(CaptureError::ServiceUnavailable(
-                "PipeWire не ответил на sync".into(),
+                "PipeWire не відповів на sync".into(),
             ));
         }
         lp.iterate(pw::loop_::Timeout::Finite(Duration::from_millis(20)));
@@ -195,7 +195,7 @@ pub(crate) fn connect_default() -> Result<(MainLoopRc, ContextRc, CoreRc)> {
     let ml = MainLoopRc::new(None).map_err(be)?;
     let ctx = ContextRc::new(&ml, None).map_err(be)?;
     let core = ctx.connect_rc(None).map_err(|e| {
-        CaptureError::ServiceUnavailable(format!("не удалось подключиться к PipeWire: {e}"))
+        CaptureError::ServiceUnavailable(format!("не вдалося підключитися до PipeWire: {e}"))
     })?;
     Ok((ml, ctx, core))
 }
@@ -240,7 +240,7 @@ mod tests {
     #[test]
     fn adds_quantum_part() {
         let l = parse_latency(&latency_pod(0, 1.0, 0, 0)).unwrap();
-        // один квант 512 кадров @ 48 кГц = 10,666… мс
+        // один квант 512 кадрів @ 48 кГц = 10,666… мс
         assert_eq!(l.total_ns(512, 48_000), 10_666_666);
     }
 

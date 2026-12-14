@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use slint::{ComponentHandle, Image, Weak};
 
+use luna_media::VideoProfile;
+
 use super::ShareController;
 use super::controller::{Publish, SourceChoice};
 use super::provider::{self, StartContext};
@@ -33,7 +35,7 @@ pub fn bind(ui: &MainWindow, controller: &ShareController) {
     ui.on_share_begin({
         let c = controller.clone();
         let window = ui.as_weak();
-        move |kind, audio| {
+        move |kind, audio, economy| {
             let choice = if kind == "window" {
                 SourceChoice::Window
             } else {
@@ -41,7 +43,12 @@ pub fn bind(ui: &MainWindow, controller: &ShareController) {
             };
             // HWND потрібен лише Windows; береться тут, бо це UI-потік.
             let owner_window = window.upgrade().and_then(|ui| provider::owner_window(&ui));
-            c.begin(choice, audio, StartContext { owner_window });
+            let profile = if economy {
+                VideoProfile::Economy
+            } else {
+                VideoProfile::Full
+            };
+            c.begin(choice, audio, profile, StartContext { owner_window });
         }
     });
     ui.on_share_go_live({

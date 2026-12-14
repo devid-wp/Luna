@@ -71,7 +71,7 @@ mod tests {
         for url in [
             "http://192.168.1.5:8080",
             "http://10.0.0.17:49321",
-            "http://localhost:8080",
+            "http://192.168.50.1:8080",
         ] {
             let buffer = render(url).expect("QR має згенеруватись");
             assert_eq!(decode(&buffer), vec![url.to_owned()]);
@@ -100,5 +100,19 @@ mod tests {
     #[test]
     fn oversized_text_is_rejected_instead_of_panicking() {
         assert!(render(&"x".repeat(10_000)).is_none());
+    }
+
+    #[test]
+    fn wifi_qr_roundtrips_with_escaping() {
+        for (ssid, password) in [
+            ("Luna-Classroom", "kq7m-Xr4p-T9vh"),
+            ("Клас 7-Б; фізика", r#"p:w;d,\"x"#),
+        ] {
+            let payload = luna_network::wifi_qr::payload(ssid, password);
+            let buffer = render(&payload).expect("QR мережі має згенеруватись");
+            let decoded = decode(&buffer);
+            assert_eq!(decoded, vec![payload.clone()]);
+            assert!(decoded[0].starts_with("WIFI:T:WPA;S:") && decoded[0].ends_with(";;"));
+        }
     }
 }

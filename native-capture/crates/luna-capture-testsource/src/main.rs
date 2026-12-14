@@ -1,15 +1,15 @@
-//! Источник эталонных событий для проверки синхронизации захвата.
+//! Джерело еталонних подій для перевірки синхронізації захоплення.
 //!
-//! Раз в секунду:
-//!  * окно на 100 мс становится серым (вспышка); момент, когда кадр реально
-//!    показан, приходит из `wp_presentation` (`CLOCK_MONOTONIC`);
-//!  * через 0,5 с — тон 1 кГц на 100 мс через PipeWire; момент излучения =
-//!    время цикла графа + задержка до устройства (`pw_time.delay`), как у плееров.
+//! Щосекунди:
+//!  * вікно на 100 мс стає сірим (спалах); момент, коли кадр справді
+//!    показано, надходить із `wp_presentation` (`CLOCK_MONOTONIC`);
+//!  * через 0,5 с — тон 1 кГц на 100 мс через PipeWire; момент відтворення =
+//!    час циклу графа + затримка до пристрою (`pw_time.delay`), як у плеєрів.
 //!
-//! Пишет JSONL: {"t":"vflash","kind":"on|off","commit_ns":..,"present_ns":..}
+//! Пише JSONL: {"t":"vflash","kind":"on|off","commit_ns":..,"present_ns":..}
 //!              {"t":"atone","emit_ns":..,"graph_ns":..,"delay_ns":..}
 //!
-//! Использование: luna-capture-testsource OUT.jsonl [секунд, по умолчанию 12]
+//! Використання: luna-capture-testsource OUT.jsonl [секунд, за замовчуванням 12]
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -103,7 +103,7 @@ fn make_buffer(
 ) -> wl_buffer::WlBuffer {
     let size = (w * h * 4) as usize;
     let name = std::ffi::CString::new("luna-sync").unwrap();
-    // SAFETY: стандартная последовательность memfd_create/ftruncate/mmap; fd передаём композитору.
+    // SAFETY: стандартна послідовність memfd_create/ftruncate/mmap; fd передаємо композитору.
     unsafe {
         let fd = libc::memfd_create(name.as_ptr(), 0);
         assert!(fd >= 0, "memfd_create");
@@ -282,7 +282,7 @@ fn run_tone(out: Out, stop_at: i64) {
             let req = buf.requested() as usize;
             let datas = buf.datas_mut();
             let Some(d) = datas.first_mut() else { return };
-            let stride = 8usize; // f32 × 2 канала
+            let stride = 8usize; // f32 × 2 канали
             let max = d.as_raw().maxsize as usize / stride;
             let frames = if req > 0 { req.min(max) } else { max.min(512) };
             let Some(t) = stream.time().ok() else { return };
@@ -291,7 +291,7 @@ fn run_tone(out: Out, stop_at: i64) {
             if let Some(raw) = d.data() {
                 for i in 0..frames {
                     let n = frame_clock + i as u64;
-                    // период 1 с, тон на 100 мс, начиная с 0,5 с периода
+                    // період 1 с, тон на 100 мс, починаючи з 0,5 с періоду
                     let phase = (n % RATE as u64) as i64 - (RATE / 2) as i64;
                     let on = (0..(RATE / 10) as i64).contains(&phase);
                     let v = if on {
@@ -370,11 +370,11 @@ fn main() {
     let out: Out = Arc::new(Mutex::new(File::create(&path).expect("out")));
     let stop_at = now_ns() + seconds * 1_000_000_000;
 
-    // Звук — в своём потоке.
+    // Звук — у власному потоці.
     let tone_out = out.clone();
     thread::spawn(move || run_tone(tone_out, stop_at));
 
-    // Окно.
+    // Вікно.
     let conn = Connection::connect_to_env().expect("wayland");
     let (globals, mut queue) = registry_queue_init::<App>(&conn).expect("registry");
     let qh = queue.handle();
@@ -383,13 +383,13 @@ fn main() {
     let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).expect("wl_shm");
     let layer_shell: zwlr_layer_shell_v1::ZwlrLayerShellV1 = globals
         .bind(&qh, 1..=4, ())
-        .expect("wlr-layer-shell недоступен у композитора");
+        .expect("wlr-layer-shell недоступний у композитора");
     let presentation: wp_presentation::WpPresentation = globals
         .bind(&qh, 1..=1, ())
-        .expect("wp_presentation (presentation-time) недоступен");
+        .expect("wp_presentation (presentation-time) недоступний");
 
     let surface = compositor.create_surface(&qh, ());
-    // Слой overlay: всегда на экране, не зависит от фокуса и рабочих пространств.
+    // Шар overlay: завжди на екрані, не залежить від фокуса й робочих просторів.
     let layer = layer_shell.get_layer_surface(
         &surface,
         None,
@@ -419,7 +419,7 @@ fn main() {
         clock_id: None,
     };
 
-    // Планировщик вспышек.
+    // Планувальник спалахів.
     {
         let (shared, qh, conn, presentation, out) = (
             shared.clone(),

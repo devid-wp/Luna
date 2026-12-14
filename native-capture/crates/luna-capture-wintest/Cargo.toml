@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish = false
-description = "Только для тестов: источник вспышек и тонов с журналом времени (QPC) для проверки захвата на Windows"
+description = "Лише для тестів: джерело спалахів і тонів із журналом часу (QPC) для перевірки захоплення на Windows"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = [

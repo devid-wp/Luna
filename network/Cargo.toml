@@ -1,0 +1,37 @@
+[package]
+name = "luna-network"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+tokio = { workspace = true, features = ["time", "net", "sync", "rt", "macros", "process", "io-util", "io-std", "signal"] }
+socket2 = { version = "0.6", features = ["all"] }
+libc = "0.2"
+# Пароль мережі: CSPRNG ОС; затирання пам'яті після заняття.
+getrandom = "0.4"
+zeroize = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Та сама основна версія, що й у ashpd (портал захоплення), — без дублювання zbus.
+zbus = { version = "6", default-features = false, features = ["proxy", "tokio"] }
+
+[dev-dependencies]
+tokio = { workspace = true }
+
+[build-dependencies]
+cc = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Foundation", "Foundation_Collections", "Networking_Connectivity", "Networking_NetworkOperators", "Win32_System_WinRT"] }
+
+[[bin]]
+name = "luna-net-helper"
+path = "src/bin/luna-net-helper.rs"
+
+[target.'cfg(windows)'.dependencies.windows-sys]
+version = "0.61"
+features = ["Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"]

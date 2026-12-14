@@ -1,6 +1,6 @@
-//! Нативный backend Linux: видео — XDG Desktop Portal ScreenCast + PipeWire
-//! (любой Wayland-композитор с портал-бэкендом), звук — PipeWire (монитор
-//! устройства вывода). X11 в этом крейте пока **не реализован**.
+//! Нативний backend Linux: відео — XDG Desktop Portal ScreenCast + PipeWire
+//! (будь-який Wayland-композитор із backend'ом порталу), звук — PipeWire (монітор
+//! пристрою виведення). X11 у цьому крейті поки **не реалізовано**.
 
 mod audio;
 mod clock;
@@ -16,8 +16,8 @@ use luna_capture_api::{
     CaptureSession, ClockDomain, Result, SessionHandle, SessionInfo, VideoSourceInfo,
 };
 
-/// Текущее время в домене сессии (`CLOCK_MONOTONIC`). Нужно потребителям,
-/// которые сопоставляют `pts` с внешними событиями.
+/// Поточний час у домені сесії (`CLOCK_MONOTONIC`). Потрібен споживачам,
+/// які зіставляють `pts` із зовнішніми подіями.
 pub fn clock_now_ns() -> i64 {
     clock::now_ns()
 }
@@ -40,7 +40,7 @@ struct Handle {
 
 impl SessionHandle for Handle {
     fn stop(&mut self) {
-        // Сначала потребители потоков, затем сессия портала.
+        // Спершу споживачі потоків, потім сесія порталу.
         if let Some(v) = self.video.as_mut() {
             v.stop();
         }
@@ -61,7 +61,7 @@ impl CaptureBackend for LinuxBackend {
     fn info(&self) -> BackendInfo {
         BackendInfo {
             id: "linux-pipewire",
-            description: "XDG Desktop Portal ScreenCast + PipeWire (видео), PipeWire sink monitor (звук)",
+            description: "XDG Desktop Portal ScreenCast + PipeWire (відео), PipeWire sink monitor (звук)",
             clock: ClockDomain::LinuxMonotonic,
             capabilities: Capabilities {
                 video_monitor: true,
@@ -75,12 +75,12 @@ impl CaptureBackend for LinuxBackend {
 
     fn start(&self, request: CaptureRequest) -> Result<CaptureSession> {
         if request.video.is_none() && request.audio.is_none() {
-            return Err(CaptureError::Unsupported("запрос без видео и звука".into()));
+            return Err(CaptureError::Unsupported("запит без відео й звуку".into()));
         }
         let (status_tx, status_rx) = mpsc::channel();
 
-        // Видео первым: диалог выбора — самый вероятный отказ, и звук
-        // не стоит запускать, если пользователь отменил выбор.
+        // Спершу відео: діалог вибору — найімовірніша відмова, і звук
+        // не варто запускати, якщо користувач скасував вибір.
         let mut handle = Handle {
             video: None,
             audio: None,
@@ -99,7 +99,7 @@ impl CaptureBackend for LinuxBackend {
             video_rx = Some(rx);
             video_info = Some(VideoSourceInfo {
                 kind: neg.kind,
-                // niri сообщает для окна заглушку (1, 1) — верим согласованному формату.
+                // niri повідомляє для вікна заглушку (1, 1) — віримо погодженому формату.
                 size: neg
                     .size
                     .filter(|&(w, h)| w > 1 && h > 1)

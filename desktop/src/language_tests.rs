@@ -17,8 +17,33 @@
 
 /// Латинські слова, дозволені в текстах: назви продукту, браузерів, ОС і технологій.
 const ALLOWED: &[&str] = &[
-    "Luna", "QR", "Wi", "Fi", "Windows", "macOS", "Linux", "Android", "iOS", "ChromeOS", "Chrome",
-    "Firefox", "Safari", "Edge", "Opera", "Samsung", "Internet",
+    "Luna",
+    "UDP",
+    "TCP",
+    "HTTP",
+    "WebSocket",
+    "WebRTC",
+    "IPv",
+    "QR",
+    "Wi",
+    "Fi",
+    "Windows",
+    "macOS",
+    "Linux",
+    "Android",
+    "iOS",
+    "ChromeOS",
+    "Chrome",
+    "Firefox",
+    "Safari",
+    "Edge",
+    "Opera",
+    "Samsung",
+    "Internet",
+    "NetworkManager",
+    "dnsmasq",
+    // Назва Wi-Fi мережі заняття (SSID «Luna-Classroom»).
+    "Classroom",
 ];
 
 /// Літери, яких немає в українській абетці.
@@ -307,4 +332,149 @@ fn literal_scanner_ignores_comments_and_handles_escapes() {
         false,
     );
     assert_eq!(lits, ["Привіт", "З \"лапками\""]);
+}
+
+// ---- коментарі й документація всього репозиторію ----
+
+/// Типові російські слова, яких немає в українській мові. Разом із літерами
+/// [`RUSSIAN_ONLY`] ловлять повернення російських коментарів і документів.
+/// Англійські слова в коді тут навмисно не перевіряються.
+const RUSSIAN_WORDS: &[&str] = &[
+    "что",
+    "это",
+    "если",
+    "только",
+    "когда",
+    "чтобы",
+    "который",
+    "которые",
+    "нужно",
+    "сейчас",
+    "здесь",
+    "также",
+    "можно",
+    "нельзя",
+    "пока",
+    "всегда",
+    "сначала",
+    "потому",
+    "используется",
+];
+
+/// Теки й файли, що перевіряються (відносно кореня репозиторію).
+const SCANNED: &[&str] = &[
+    "README.md",
+    "docs",
+    "packaging",
+    "scripts",
+    "clients/web",
+    "protocol/src",
+    "core/src",
+    "media/src",
+    "media/tests",
+    "media/examples",
+    "network/src",
+    "server/src",
+    "server/tests",
+    "desktop/src",
+    "desktop/ui",
+    "desktop/compat",
+    "native-capture/README.md",
+    "native-capture/docs",
+    "native-capture/scripts",
+    "native-capture/crates",
+    "native-capture/Cargo.toml",
+];
+
+const SCANNED_EXT: &[&str] = &[
+    "rs", "md", "py", "sh", "toml", "slint", "js", "mjs", "html", "css", "c", "in",
+];
+
+fn repo_files(path: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    if path.is_dir() {
+        if path.file_name().is_some_and(|n| n == "target") {
+            return;
+        }
+        let mut entries: Vec<_> = std::fs::read_dir(path)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        entries.sort();
+        for e in entries {
+            repo_files(&e, out);
+        }
+    } else if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| SCANNED_EXT.contains(&e))
+    {
+        out.push(path.to_owned());
+    }
+}
+
+/// Прибирає `код` у зворотних лапках: там можуть бути назви й приклади, а не текст.
+fn without_code_spans(line: &str) -> String {
+    let mut out = String::new();
+    for (i, part) in line.split('`').enumerate() {
+        if i % 2 == 0 {
+            out.push_str(part);
+        }
+    }
+    out
+}
+
+fn russian_in(line: &str) -> Option<String> {
+    let line = without_code_spans(line);
+    if let Some(c) = line.chars().find(|c| RUSSIAN_ONLY.contains(c)) {
+        return Some(format!("літера «{c}»"));
+    }
+    line.split(|c: char| !c.is_alphabetic())
+        .map(str::to_lowercase)
+        .find(|w| RUSSIAN_WORDS.contains(&w.as_str()))
+        .map(|w| format!("слово «{w}»"))
+}
+
+#[test]
+fn comments_and_docs_are_not_russian() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    for p in SCANNED {
+        repo_files(&root.join(p), &mut files);
+    }
+    assert!(
+        files.len() > 50,
+        "перевіряється замало файлів: {}",
+        files.len()
+    );
+    let mut found = Vec::new();
+    for file in &files {
+        // Цей файл містить російські приклади для самоперевірки.
+        if file.ends_with("desktop/src/language_tests.rs") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(file) else {
+            continue;
+        };
+        for (n, line) in text.lines().enumerate() {
+            if let Some(what) = russian_in(line) {
+                let rel = file.strip_prefix(&root).unwrap_or(file);
+                found.push(format!("{}:{}: {what}", rel.display(), n + 1));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "російський текст:\n  {}",
+        found.join("\n  ")
+    );
+}
+
+#[test]
+fn russian_detector_examples() {
+    assert!(russian_in("// Это русский комментарий").is_some());
+    assert!(russian_in("/// Если поток закрыт").is_some());
+    assert!(russian_in("// Ждём, пока портал ответит").is_some());
+    assert!(russian_in("// Якщо потік закрито — чекаємо, поки портал відповість").is_none());
+    assert!(russian_in("літери `ы э ъ ё` у прикладі коду").is_none());
+    assert!(russian_in("fn read_only(&self) -> Result<()>").is_none());
 }

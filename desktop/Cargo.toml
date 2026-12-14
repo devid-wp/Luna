@@ -6,9 +6,11 @@ license.workspace = true
 build = "build.rs"
 
 [dependencies]
+zeroize = "1"
 luna-core.workspace = true
 luna-server.workspace = true
 luna-media.workspace = true
+luna-network.workspace = true
 luna-capture-api.workspace = true
 qrcode = { version = "0.15.0", default-features = false }
 slint = "1.19"
@@ -18,6 +20,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [build-dependencies]
 slint-build = "1.19"
+cc = "1"
 
 [dev-dependencies]
 rqrr = { version = "0.11", default-features = false }

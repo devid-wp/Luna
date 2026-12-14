@@ -1,6 +1,6 @@
-//! Видео из PipeWire-узла, выданного порталом. Метка кадра — `SPA_META_Header.pts`
-//! (время от композитора в `CLOCK_MONOTONIC`); без неё — время прихода, с
-//! пометкой качества `Arrival`.
+//! Відео з вузла PipeWire, виданого порталом. Мітка кадру — `SPA_META_Header.pts`
+//! (час від композитора в `CLOCK_MONOTONIC`); без неї — час надходження, з
+//! позначкою якості `Arrival`.
 
 use std::cell::{Cell, RefCell};
 use std::os::fd::OwnedFd;
@@ -41,7 +41,7 @@ use crate::clock::{now_ns, plausible_native_pts};
 use crate::dmabuf::{ALL_MODES, CopyMode, copy_pixels, mode_from_env};
 use crate::graph::be;
 
-/// Ёмкость очереди кадров: больше смысла нет — кодировщик либо успевает, либо нет.
+/// Місткість черги кадрів: більша не має сенсу — кодувальник або встигає, або ні.
 pub(crate) const VIDEO_QUEUE: usize = 4;
 
 #[derive(Debug, Clone, Copy)]
@@ -87,7 +87,7 @@ pub(crate) fn start(
             {
                 let _ = status.send(StatusEvent::Ended {
                     stream: StreamKind::Video,
-                    reason: "сбой видеопотока".into(),
+                    reason: "збій відеопотоку".into(),
                 });
             }
         })
@@ -105,7 +105,7 @@ pub(crate) fn start(
         Err(_) => {
             worker.stop();
             Err(CaptureError::Backend(
-                "видеопоток не договорился о формате за 10 с".into(),
+                "відеопотік не погодив формат за 10 с".into(),
             ))
         }
     }
@@ -136,7 +136,7 @@ struct Shared {
     corrupted: Cell<u64>,
 }
 
-/// `DRM_FORMAT_MOD_LINEAR`: единственный модификатор, который безопасно читать с CPU.
+/// `DRM_FORMAT_MOD_LINEAR`: єдиний модифікатор, який безпечно читати з CPU.
 const MOD_LINEAR: i64 = 0;
 
 fn format_object(with_modifier: bool) -> Object {
@@ -156,9 +156,9 @@ fn format_object(with_modifier: bool) -> Object {
         ),
     ];
     if with_modifier {
-        // Предлагаем только LINEAR: композитор выделит dmabuf, который можно
-        // отобразить в память CPU. Нелинейные (тайловые) модификаторы без
-        // GPU-импорта прочитать нельзя.
+        // Пропонуємо лише LINEAR: композитор виділить dmabuf, який можна
+        // відобразити в пам'ять CPU. Нелінійні (тайлові) модифікатори без
+        // GPU-імпорту прочитати неможливо.
         props.push(Property {
             key: FormatProperties::VideoModifier.as_raw(),
             flags: PropertyFlags::MANDATORY | PropertyFlags::DONT_FIXATE,
@@ -214,7 +214,7 @@ fn pod_bytes(obj: Object) -> Result<Vec<u8>> {
     )
 }
 
-/// Ответ на согласованный формат: какие типы буферов принимаем + заголовок.
+/// Відповідь на погоджений формат: які типи буферів приймаємо + заголовок.
 fn buffers_and_meta() -> Result<(Vec<u8>, Vec<u8>)> {
     let mask = (1i32 << DataType::DmaBuf.as_raw())
         | (1 << DataType::MemFd.as_raw())
@@ -267,7 +267,7 @@ fn run(
     let main_loop = MainLoopRc::new(None).map_err(be)?;
     let ctx = ContextRc::new(&main_loop, None).map_err(be)?;
     let core = ctx.connect_fd_rc(fd, None).map_err(|e| {
-        CaptureError::ServiceUnavailable(format!("подключение к PipeWire по fd портала: {e}"))
+        CaptureError::ServiceUnavailable(format!("підключення до PipeWire через fd порталу: {e}"))
     })?;
     let stream = StreamRc::new(
         core,
@@ -324,17 +324,17 @@ fn run(
                 let sz = info.size();
                 tracing::debug!(
                     format = ?info.format(), w = sz.width, h = sz.height, fr = ?info.framerate(),
-                    modifier = info.modifier(), flags = ?info.flags(), "видеоформат согласован"
+                    modifier = info.modifier(), flags = ?info.flags(), "відеоформат погоджено"
                 );
                 match buffers_and_meta() {
                     Ok((b, m)) => {
                         if let (Some(b), Some(m)) = (Pod::from_bytes(&b), Pod::from_bytes(&m))
                             && let Err(e) = stream.update_params(&mut [b, m])
                         {
-                            tracing::warn!(error = %e, "не удалось задать параметры буферов");
+                            tracing::warn!(error = %e, "не вдалося задати параметри буферів");
                         }
                     }
-                    Err(e) => tracing::warn!(error = %e, "параметры буферов"),
+                    Err(e) => tracing::warn!(error = %e, "параметри буферів"),
                 }
                 neg.set(Some(Negotiated {
                     width: sz.width,
@@ -367,7 +367,7 @@ fn run(
                         chunk_size = size, chunk_stride = stride_c, ?header, arrival, "буфер"
                     );
                 }
-                // size == 0 — композитор обновил только курсор/метаданные.
+                // size == 0 — композитор оновив лише курсор/метадані.
                 if size == 0 {
                     sh_f.zero_size.set(sh_f.zero_size.get() + 1);
                     return;
@@ -386,9 +386,9 @@ fn run(
                 let need = stride as usize * h as usize;
                 let ty = d.type_();
 
-                // Метка времени — ДО копирования. 1) pts из заголовка, если композитор
-                // его заполняет (niri 26.04 пишет 0); 2) момент входа в колбэк.
-                // `pw_buffer.time` не используем: у niri он не обновляется покадрово.
+                // Часова мітка — ДО копіювання. 1) pts із заголовка, якщо композитор
+                // його заповнює (niri 26.04 пише 0); 2) момент входу в колбек.
+                // `pw_buffer.time` не використовуємо: у niri він не оновлюється покадрово.
                 let pts = match header {
                     Some((p, _, _)) if plausible_native_pts(p, arrival) => Timestamp {
                         pts_ns: p,
@@ -454,12 +454,12 @@ fn run(
             .map_err(be)?
     };
 
-    // Сначала dmabuf(LINEAR), затем — обычная память без модификатора.
+    // Спершу dmabuf(LINEAR), потім — звичайна пам'ять без модифікатора.
     let dmabuf_bytes = pod_bytes(format_object(true))?;
     let shm_bytes = pod_bytes(format_object(false))?;
     let mut params = [
-        Pod::from_bytes(&dmabuf_bytes).ok_or_else(|| be("pod формата (dmabuf)"))?,
-        Pod::from_bytes(&shm_bytes).ok_or_else(|| be("pod формата (shm)"))?,
+        Pod::from_bytes(&dmabuf_bytes).ok_or_else(|| be("pod формату (dmabuf)"))?,
+        Pod::from_bytes(&shm_bytes).ok_or_else(|| be("pod формату (shm)"))?,
     ];
     stream
         .connect(
@@ -485,12 +485,12 @@ fn run(
                     });
                     break;
                 }
-                return Err(CaptureError::Backend(format!("видеопоток: {e}")));
+                return Err(CaptureError::Backend(format!("відеопотік: {e}")));
             }
             StreamState::Unconnected if announced => {
                 let _ = status.send(StatusEvent::Ended {
                     stream: StreamKind::Video,
-                    reason: "источник остановлен".into(),
+                    reason: "джерело зупинено".into(),
                 });
                 break;
             }
@@ -501,7 +501,7 @@ fn run(
                 let _ = ready.send(Ok(n));
                 announced = true;
             } else if Instant::now() > deadline {
-                return Err(CaptureError::Backend("формат видео не согласован".into()));
+                return Err(CaptureError::Backend("формат відео не погоджено".into()));
             }
         }
     }
@@ -518,7 +518,7 @@ fn run(
         copy_avg_us = shared.copy_ns_sum.get() / n / 1000,
         copy_max_us = shared.copy_ns_max.get() / 1000,
         header_meta_seen = shared.header_seen.get(),
-        "итог видеопотока"
+        "підсумок відеопотоку"
     );
     Ok(())
 }

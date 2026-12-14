@@ -1,0 +1,31 @@
+name: Перевірка мережі
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  network:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libpipewire-0.3-dev libclang-dev libxkbcommon-dev libwayland-dev libasound2-dev nasm
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked -p luna-network -p luna-server --all-targets -- -D warnings
+      - run: cargo test --locked -p luna-network -p luna-server
+      - run: node --test --test-force-exit clients/web/test/app.test.mjs
+      - if: runner.os != 'macOS'
+        run: cargo build --locked --release --workspace
+      - if: runner.os == 'Linux'
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - if: runner.os == 'Linux'
+        run: cargo test --locked --workspace

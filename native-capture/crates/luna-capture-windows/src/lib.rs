@@ -1,8 +1,8 @@
-//! Нативный backend Windows: видео — Windows Graphics Capture + Direct3D 11,
-//! звук — WASAPI loopback. Домен часов — `ClockDomain::WindowsQpc`.
+//! Нативний backend Windows: відео — Windows Graphics Capture + Direct3D 11,
+//! звук — WASAPI loopback. Домен годинника — `ClockDomain::WindowsQpc`.
 //!
-//! Крейт собирается на любой ОС; Windows-код под `cfg(windows)`, переносимая
-//! арифметика — в [`convert`].
+//! Крейт збирається на будь-якій ОС; Windows-код під `cfg(windows)`, переносна
+//! арифметика — у [`convert`].
 
 pub mod convert;
 

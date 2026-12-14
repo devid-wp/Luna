@@ -28,8 +28,14 @@ async fn start() -> (Session, ServerHandle) {
     (session, server)
 }
 
+/// Адреса WebSocket із токеном заняття (як її будує сторінка учня з посилання QR).
+fn ws_url(addr: SocketAddr, session: &Session) -> String {
+    let token = session.access_token().expect("заняття активне");
+    format!("ws://{addr}/ws?k={}", token.expose())
+}
+
 async fn connect(server: &ServerHandle) -> Client {
-    let (ws, _) = connect_async(format!("ws://{}/ws", server.addr()))
+    let (ws, _) = connect_async(ws_url(server.addr(), server.session()))
         .await
         .expect("WebSocket має підключитись");
     ws
@@ -49,7 +55,7 @@ async fn send_join_with(ws: &mut Client, name: &str, hints: Option<ClientHints>)
 }
 
 async fn connect_with_user_agent(server: &ServerHandle, user_agent: &str) -> Client {
-    let mut request = format!("ws://{}/ws", server.addr())
+    let mut request = ws_url(server.addr(), server.session())
         .into_client_request()
         .unwrap();
     request
@@ -369,6 +375,7 @@ async fn http_get(addr: SocketAddr, path: &str) -> (u16, String, String) {
 #[derive(Debug, Default)]
 struct FakeGateway {
     closed: std::sync::Mutex<Vec<ParticipantId>>,
+    stats: std::sync::Mutex<Vec<(ParticipantId, luna_protocol::ViewerStats)>>,
 }
 
 impl MediaGateway for FakeGateway {
@@ -388,6 +395,10 @@ impl MediaGateway for FakeGateway {
 
     fn close(&self, participant: ParticipantId) {
         self.closed.lock().unwrap().push(participant);
+    }
+
+    fn viewer_stats(&self, participant: ParticipantId, stats: luna_protocol::ViewerStats) {
+        self.stats.lock().unwrap().push((participant, stats));
     }
 }
 
@@ -479,6 +490,13 @@ async fn rtc_offer_goes_through_gateway_and_errors_are_codes() {
         }
     );
 
+    assert!(
+        session
+            .network_errors()
+            .borrow()
+            .unwrap()
+            .contains("WebRTC")
+    );
     session.set_gateway(gateway.clone());
     send_msg(
         &mut ws,
@@ -524,5 +542,355 @@ async fn rtc_offer_before_join_is_rejected() {
             code: ErrorCode::NotJoined
         }
     );
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn viewer_stats_reach_gateway_without_reply_and_need_join() {
+    let (session, server) = start().await;
+    let gateway = std::sync::Arc::new(FakeGateway::default());
+    session.set_gateway(gateway.clone());
+    let report = ClientMessage::ViewerStats(luna_protocol::ViewerStats {
+        render_fps: 29.5,
+        ..Default::default()
+    });
+
+    // До приєднання звіт не приймається.
+    let mut anon = connect(&server).await;
+    send_msg(&mut anon, &report).await;
+    assert_eq!(
+        recv(&mut anon).await,
+        ServerMessage::Error {
+            code: ErrorCode::NotJoined
+        }
+    );
+
+    let mut ws = join(&server, "Оля").await;
+    send_msg(&mut ws, &report).await;
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while gateway.stats.lock().unwrap().is_empty() {
+        assert!(tokio::time::Instant::now() < deadline, "звіт не дійшов");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Відповіді на звіт немає: наступне, що отримає учень, — звичайна подія заняття.
+    session.set_share(live());
+    assert!(matches!(recv(&mut ws).await, ServerMessage::Share { .. }));
+    let got = gateway.stats.lock().unwrap().clone();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].1.render_fps, 29.5);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "потрібен активний LAN-інтерфейс"]
+async fn lan_http_ws_restart_without_media() {
+    let ip = lan_ip();
+    assert!(!ip.is_loopback());
+    let mut port = 0;
+    for _ in 0..2 {
+        let session = Session::new();
+        let server = luna_server::start(session.clone(), ip, port).await.unwrap();
+        assert_eq!(server.addr().ip(), ip);
+        // Через loopback (інша адреса цього комп'ютера) сторінка недоступна.
+        assert!(
+            TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, server.addr().port()))
+                .await
+                .is_err()
+        );
+        if port != 0 {
+            assert_eq!(port, server.addr().port());
+        }
+        port = server.addr().port();
+        let addr = SocketAddr::from((ip, port));
+        eprintln!("Перевіряємо http://{addr}");
+        luna_server::check_page(addr).await.unwrap();
+        for (path, mime) in [
+            ("/", "text/html"),
+            ("/app.js", "text/javascript"),
+            ("/style.css", "text/css"),
+        ] {
+            let (status, headers, body) = http_get(addr, path).await;
+            assert_eq!(status, 200);
+            assert!(headers.to_lowercase().contains(mime));
+            assert!(!body.is_empty());
+        }
+        let (mut ws, upgrade) = connect_async(ws_url(addr, &session)).await.unwrap();
+        assert_eq!(upgrade.status(), 101);
+        send_join(&mut ws, "Оля").await;
+        assert!(matches!(recv(&mut ws).await, ServerMessage::Welcome { .. }));
+        assert!(matches!(recv(&mut ws).await, ServerMessage::Share { .. }));
+        session.set_share(live());
+        assert!(matches!(recv(&mut ws).await, ServerMessage::Share { .. }));
+        send_msg(&mut ws, &ClientMessage::RtcOffer { sdp: "x".into() }).await;
+        assert_eq!(
+            recv(&mut ws).await,
+            ServerMessage::Error {
+                code: ErrorCode::MediaUnavailable
+            }
+        );
+        luna_server::check_page(addr).await.unwrap();
+        server.shutdown().await;
+        assert_eq!(recv(&mut ws).await, ServerMessage::SessionEnded);
+        assert!(TcpStream::connect(addr).await.is_err());
+    }
+}
+
+#[tokio::test]
+async fn probe_rejects_unrelated_page_with_status_200() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let (mut client, _) = listener.accept().await.unwrap();
+        assert!(client.read(&mut [0; 1024]).await.unwrap() > 0);
+        client
+            .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nother")
+            .await
+            .unwrap();
+    });
+    assert!(luna_server::check_page(addr).await.is_err());
+    task.await.unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "запускається через scripts/test-lan.sh"]
+async fn isolated_student() {
+    if let Ok(target) = std::env::var("LUNA_TEST_SERVER") {
+        let addr: SocketAddr = target.parse().unwrap();
+        let client_ip = lan_ip();
+        assert_ne!(client_ip, addr.ip());
+        let udp = std::net::UdpSocket::bind((client_ip, 0)).unwrap();
+        assert_eq!(
+            udp.connect(addr).unwrap_err().kind(),
+            std::io::ErrorKind::NetworkUnreachable
+        );
+        luna_server::check_page(addr).await.unwrap();
+        for path in ["/app.js", "/style.css"] {
+            assert_eq!(http_get(addr, path).await.0, 200);
+        }
+        let token = std::env::var("LUNA_TEST_TOKEN").unwrap();
+        let (mut ws, response) = connect_async(format!("ws://{addr}/ws?k={token}"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 101);
+        send_join(&mut ws, "Оля").await;
+        assert!(matches!(recv(&mut ws).await, ServerMessage::Welcome { .. }));
+        assert!(matches!(recv(&mut ws).await, ServerMessage::Share { .. }));
+        return;
+    }
+    let ip = lan_ip();
+    let session = Session::new();
+    let server = luna_server::start(session.clone(), ip, 0).await.unwrap();
+    let addr = server.addr();
+    assert_eq!(addr.ip(), ip);
+    let token = session.access_token().unwrap();
+    let status = std::process::Command::new("nsenter")
+        .args(["--net=/run/netns/student", "--"])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "isolated_student", "--nocapture"])
+        .env("LUNA_TEST_SERVER", addr.to_string())
+        .env("LUNA_TEST_TOKEN", token.expose())
+        .status()
+        .unwrap();
+    server.shutdown().await;
+    assert!(status.success());
+}
+
+/// LAN-адреса для тестів — за тими самими правилами, що й адреса заняття.
+fn lan_ip() -> std::net::Ipv4Addr {
+    luna_network::NetworkDiscovery::candidates(None, None)
+        .expect("немає LAN IPv4")
+        .remove(0)
+        .network
+        .ip
+}
+
+// ---- прив'язка listener'а до адреси заняття ----
+// На Linux уся мережа 127.0.0.0/8 локальна: різні адреси 127.x моделюють різні
+// інтерфейси без зміни мережі комп'ютера.
+
+#[cfg(target_os = "linux")]
+fn local(last: u8) -> std::net::Ipv4Addr {
+    std::net::Ipv4Addr::new(127, 0, 0, last)
+}
+
+#[tokio::test]
+async fn unspecified_and_broadcast_addresses_are_refused() {
+    for ip in [
+        std::net::Ipv4Addr::UNSPECIFIED,
+        std::net::Ipv4Addr::BROADCAST,
+    ] {
+        let error = luna_server::start(Session::new(), ip, 0).await.unwrap_err();
+        assert!(
+            matches!(error, luna_server::ServerError::NotSpecific(_)),
+            "{error:?}"
+        );
+    }
+    let error = start_on(Session::new(), SocketAddr::from(([0, 0, 0, 0], 0)))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, luna_server::ServerError::NotSpecific(_)));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn listener_serves_only_the_selected_address() {
+    let session = Session::new();
+    let server = luna_server::start(session.clone(), local(2), 0)
+        .await
+        .unwrap();
+    let addr = server.addr();
+    assert_eq!(addr.ip(), std::net::IpAddr::from(local(2)));
+    // Вибрана адреса: сторінка, ресурси й WebSocket.
+    luna_server::check_page(addr).await.unwrap();
+    assert_eq!(http_get(addr, "/app.js").await.0, 200);
+    let (mut ws, response) = connect_async(ws_url(addr, &session)).await.unwrap();
+    assert_eq!(response.status(), 101);
+    send_join(&mut ws, "Оля").await;
+    assert!(matches!(recv(&mut ws).await, ServerMessage::Welcome { .. }));
+    // Інша адреса того самого комп'ютера (сторонній інтерфейс): той самий порт закритий.
+    for other in [local(1), local(3)] {
+        let foreign = SocketAddr::from((other, addr.port()));
+        assert!(TcpStream::connect(foreign).await.is_err(), "{foreign}");
+        assert!(connect_async(ws_url(foreign, &session)).await.is_err());
+    }
+    server.shutdown().await;
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn http_and_websocket_share_one_listener() {
+    let session = Session::new();
+    let server = luna_server::start(session.clone(), local(4), 0)
+        .await
+        .unwrap();
+    let addr = server.addr();
+    let (status, _, _) = http_get(addr, "/").await;
+    assert_eq!(status, 200);
+    let (mut ws, _) = connect_async(ws_url(addr, &session)).await.unwrap();
+    send_join(&mut ws, "Петро").await;
+    assert!(matches!(recv(&mut ws).await, ServerMessage::Welcome { .. }));
+    // Після зупинки транспорту недоступні обидва: це один listener.
+    server.stop_transport().await;
+    assert!(TcpStream::connect(addr).await.is_err());
+    assert!(connect_async(ws_url(addr, &session)).await.is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn restart_after_address_change_closes_old_listener() {
+    let session = Session::new();
+    let first = luna_server::start(session.clone(), local(5), 0)
+        .await
+        .unwrap();
+    let old = first.addr();
+    luna_server::check_page(old).await.unwrap();
+    // Адреса заняття змінилась: старий listener закривається, заняття триває.
+    first.stop_transport().await;
+    assert!(!session.is_ended());
+    let second = luna_server::start(session.clone(), local(6), old.port())
+        .await
+        .unwrap();
+    let new = second.addr();
+    assert_eq!(new.ip(), std::net::IpAddr::from(local(6)));
+    assert_eq!(new.port(), old.port());
+    luna_server::check_page(new).await.unwrap();
+    assert!(TcpStream::connect(old).await.is_err());
+    second.shutdown().await;
+    assert!(session.is_ended());
+    assert!(TcpStream::connect(new).await.is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn ending_the_session_closes_listener_and_sockets() {
+    let session = Session::new();
+    let server = luna_server::start(session.clone(), local(7), 0)
+        .await
+        .unwrap();
+    let addr = server.addr();
+    let (mut ws, _) = connect_async(ws_url(addr, &session)).await.unwrap();
+    send_join(&mut ws, "Іра").await;
+    assert!(matches!(recv(&mut ws).await, ServerMessage::Welcome { .. }));
+    assert!(matches!(recv(&mut ws).await, ServerMessage::Share { .. }));
+    server.shutdown().await;
+    assert_eq!(recv(&mut ws).await, ServerMessage::SessionEnded);
+    assert!(TcpStream::connect(addr).await.is_err());
+}
+
+// ---- токен доступу учнів ----
+
+/// Статус HTTP відмови у WebSocket (None — з'єднання встановлено).
+async fn ws_status(url: String) -> Option<u16> {
+    use tokio_tungstenite::tungstenite::Error;
+    match connect_async(url).await {
+        Ok(_) => None,
+        Err(Error::Http(response)) => Some(response.status().as_u16()),
+        Err(other) => panic!("неочікувана помилка: {other}"),
+    }
+}
+
+#[tokio::test]
+async fn websocket_requires_the_session_token() {
+    let (session, server) = start().await;
+    let addr = server.addr();
+    // Сторінка доступна без токена (вона не містить секретів)...
+    assert_eq!(http_get(addr, "/").await.0, 200);
+    // ...а WebSocket — ні.
+    assert_eq!(ws_status(format!("ws://{addr}/ws")).await, Some(403));
+    assert_eq!(ws_status(format!("ws://{addr}/ws?k=")).await, Some(403));
+    assert_eq!(
+        ws_status(format!("ws://{addr}/ws?k=00000000000000000000000000000000")).await,
+        Some(403)
+    );
+    assert_eq!(ws_status(ws_url(addr, &session)).await, None);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn token_of_a_previous_session_is_rejected() {
+    let (old_session, old_server) = start().await;
+    let old_url_token = old_session.access_token().unwrap().expose().to_owned();
+    let old_addr = old_server.addr();
+    // Завершення заняття робить токен недійсним навіть на тому самому сервері.
+    old_session.end();
+    assert!(!old_session.verify_token(&old_url_token));
+    old_server.stop_transport().await;
+
+    // Нове заняття на тій самій адресі й порту: старе посилання не працює.
+    let session = Session::new();
+    let server = start_on(session.clone(), old_addr).await.unwrap();
+    let addr = server.addr();
+    assert_eq!(
+        ws_status(format!("ws://{addr}/ws?k={old_url_token}")).await,
+        Some(403)
+    );
+    assert_eq!(ws_status(ws_url(addr, &session)).await, None);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn ended_session_rejects_its_own_token() {
+    let (session, server) = start().await;
+    let addr = server.addr();
+    let url = ws_url(addr, &session);
+    session.end();
+    assert_eq!(ws_status(url).await, Some(403));
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn repeated_failures_are_rate_limited() {
+    let (session, server) = start().await;
+    let addr = server.addr();
+    for _ in 0..luna_server::MAX_FAILED_ATTEMPTS {
+        assert_eq!(ws_status(format!("ws://{addr}/ws?k=bad")).await, Some(403));
+    }
+    // Після ліміту адресу заблоковано на вікно — навіть із правильним токеном.
+    assert_eq!(ws_status(format!("ws://{addr}/ws?k=bad")).await, Some(429));
+    assert_eq!(ws_status(ws_url(addr, &session)).await, Some(429));
     server.shutdown().await;
 }

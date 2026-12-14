@@ -1,9 +1,9 @@
 //! Читання медіа з `CaptureSession`. Кадри й звук ідуть у [`MediaSink`] —
 //! медіаконвеєр (`luna-media`: кодування й WebRTC).
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -39,8 +39,16 @@ impl Stats {
 const POLL: Duration = Duration::from_millis(100);
 const PREVIEW_INTERVAL: Duration = Duration::from_millis(250);
 
+/// Скринька на один кадр для попереднього перегляду: новий кадр замінює старий.
+#[derive(Default)]
+struct PreviewSlot {
+    frame: Mutex<Option<VideoFrame>>,
+    wake: Condvar,
+}
+
 pub struct Pump {
     stop: Arc<AtomicBool>,
+    preview: Arc<PreviewSlot>,
     threads: Vec<JoinHandle<()>>,
     pub stats: Arc<Stats>,
 }
@@ -54,9 +62,15 @@ impl Pump {
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stats = Arc::new(Stats::default());
+        let slot = Arc::new(PreviewSlot::default());
         let mut threads = Vec::new();
         if let Some(rx) = video {
-            let (stop, stats, sink) = (stop.clone(), stats.clone(), sink.clone());
+            let (stop, stats, sink, slot) =
+                (stop.clone(), stats.clone(), sink.clone(), slot.clone());
+            let preview_stop = stop.clone();
+            let preview_slot = slot.clone();
+            // Читання кадрів: лише передача в трансляцію (вона сама обмежує частоту)
+            // і зрідка — кадр у скриньку перегляду. Тут нічого не малюється.
             threads.push(spawn("luna-video-pump", move || {
                 let mut last_preview: Option<Instant> = None;
                 while let Some(frame) = next(&rx, &stop) {
@@ -66,9 +80,28 @@ impl Pump {
                     stats.video_frames.fetch_add(1, Ordering::Relaxed);
                     if last_preview.is_none_or(|t| t.elapsed() >= PREVIEW_INTERVAL) {
                         last_preview = Some(Instant::now());
-                        if let Some(image) = preview::render(&frame) {
-                            preview(image);
-                        }
+                        // Кадр переміщується без копіювання; незабраний старий замінюється.
+                        *slot.frame.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame);
+                        slot.wake.notify_one();
+                    }
+                }
+            }));
+            let (stop, slot) = (preview_stop, preview_slot);
+            // Попередній перегляд — окремий потік: повільне малювання не гальмує трансляцію.
+            threads.push(spawn("luna-preview", move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let frame = {
+                        let guard = slot.frame.lock().unwrap_or_else(PoisonError::into_inner);
+                        let (mut guard, _) = slot
+                            .wake
+                            .wait_timeout_while(guard, POLL, |f| {
+                                f.is_none() && !stop.load(Ordering::Relaxed)
+                            })
+                            .unwrap_or_else(PoisonError::into_inner);
+                        guard.take()
+                    };
+                    if let Some(image) = frame.as_ref().and_then(preview::render) {
+                        preview(image);
                     }
                 }
             }));
@@ -84,6 +117,7 @@ impl Pump {
         }
         Self {
             stop,
+            preview: slot,
             threads,
             stats,
         }
@@ -91,13 +125,26 @@ impl Pump {
 
     pub fn request_stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.preview.wake.notify_all();
     }
 
-    pub fn join(self) {
+    /// Зупиняє й чекає потоки читання (не довше за один інтервал опитування).
+    pub fn join(mut self) {
+        self.shutdown();
+    }
+
+    fn shutdown(&mut self) {
         self.request_stop();
-        for t in self.threads {
+        for t in self.threads.drain(..) {
             let _ = t.join();
         }
+    }
+}
+
+/// Потоки читання не переживають свою демонстрацію, навіть якщо її не закрили явно.
+impl Drop for Pump {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 

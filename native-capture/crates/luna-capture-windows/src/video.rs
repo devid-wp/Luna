@@ -1,9 +1,9 @@
-//! Видео: Windows Graphics Capture + Direct3D 11.
+//! Відео: Windows Graphics Capture + Direct3D 11.
 //!
-//! Весь WinRT/D3D живёт в одном выделенном потоке `luna-wgc` (MTA): он создаёт
-//! объекты, ждёт сигнал остановки и сам же освобождает их в правильном порядке.
-//! Кадры приходят в `FrameArrived` на потоке free-threaded пула WGC; обработчик
-//! не блокируется на потребителе (`try_send`, при переполнении — сброс и счётчик).
+//! Увесь WinRT/D3D живе в одному виділеному потоці `luna-wgc` (MTA): він створює
+//! об'єкти, чекає на сигнал зупинки й сам звільняє їх у правильному порядку.
+//! Кадри надходять у `FrameArrived` на потоці free-threaded пулу WGC; обробник
+//! не блокується на споживачеві (`try_send`, у разі переповнення — скидання й лічильник).
 
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
@@ -82,21 +82,21 @@ fn be<E: std::fmt::Display>(what: &str) -> impl FnOnce(E) -> CaptureError + '_ {
 struct ComGuard;
 impl ComGuard {
     fn init_mta() -> Self {
-        // S_FALSE (уже инициализирован) и RPC_E_CHANGED_MODE нам безразличны:
-        // WinRT-объекты free-threaded.
-        // SAFETY: вызов без указателей.
+        // S_FALSE (уже ініціалізовано) і RPC_E_CHANGED_MODE нам байдужі:
+        // WinRT-об'єкти free-threaded.
+        // SAFETY: виклик без вказівників.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         Self
     }
 }
 impl Drop for ComGuard {
     fn drop(&mut self) {
-        // SAFETY: парный к CoInitializeEx на этом же потоке.
+        // SAFETY: парний до CoInitializeEx на цьому самому потоці.
         unsafe { CoUninitialize() };
     }
 }
 
-/// Состояние, которым владеет обработчик кадров.
+/// Стан, яким володіє обробник кадрів.
 struct State {
     winrt_device: IDirect3DDevice,
     context: ID3D11DeviceContext,
@@ -110,9 +110,9 @@ struct State {
     status: Sender<StatusEvent>,
 }
 
-// SAFETY: D3D11-устройство создано с включённой multithread-защитой, а контекст и
-// staging-текстура используются только под `Mutex<State>`; WinRT-объекты
-// (`IDirect3DDevice`) агильны. Без этого `TypedEventHandler` не принимает замыкание.
+// SAFETY: D3D11-пристрій створено з увімкненим multithread-захистом, а контекст і
+// staging-текстура використовуються лише під `Mutex<State>`; WinRT-об'єкти
+// (`IDirect3DDevice`) агільні. Без цього `TypedEventHandler` не приймає замикання.
 unsafe impl Send for State {}
 
 pub(crate) fn start(
@@ -124,7 +124,7 @@ pub(crate) fn start(
     let cursor = req.cursor;
     let filter = req.sources;
     if matches!(target, WindowsTarget::Picker { .. }) && !(filter.monitors || filter.windows) {
-        return Err(CaptureError::Unsupported("пустой SourceFilter".into()));
+        return Err(CaptureError::Unsupported("порожній SourceFilter".into()));
     }
     let (ready_tx, ready_rx) = mpsc::channel::<Result<(VideoSourceInfo, Receiver<VideoFrame>)>>();
     let (stop_tx, stop_rx) = mpsc::channel::<()>();
@@ -134,10 +134,10 @@ pub(crate) fn start(
             let _com = ComGuard::init_mta();
             match setup(target, cursor, filter, status.clone()) {
                 Ok(mut run) => {
-                    let rx = run.rx.take().expect("rx задан в setup");
+                    let rx = run.rx.take().expect("rx задано в setup");
                     let _ = ready_tx.send(Ok((run.info.clone(), rx)));
-                    // Ждём остановки; затем явное освобождение в порядке: обработчик →
-                    // сессия → пул → (остальное по Drop).
+                    // Чекаємо на зупинку; потім явне звільнення в порядку: обробник →
+                    // сесія → пул → (решта через Drop).
                     let _ = stop_rx.recv();
                     run.teardown();
                 }
@@ -146,7 +146,7 @@ pub(crate) fn start(
                 }
             }
         })
-        .map_err(be("поток luna-wgc"))?;
+        .map_err(be("потік luna-wgc"))?;
     match ready_rx.recv() {
         Ok(Ok((info, rx))) => Ok(Started {
             info,
@@ -160,7 +160,7 @@ pub(crate) fn start(
             let _ = join.join();
             Err(e)
         }
-        Err(_) => Err(CaptureError::Backend("поток luna-wgc завершился".into())),
+        Err(_) => Err(CaptureError::Backend("потік luna-wgc завершився".into())),
     }
 }
 
@@ -191,22 +191,22 @@ fn create_item(
         .map_err(be("IGraphicsCaptureItemInterop"))?;
     match target {
         WindowsTarget::PrimaryMonitor => {
-            // SAFETY: точка (0,0) с флагом PRIMARY всегда даёт валидный монитор.
+            // SAFETY: точка (0,0) з прапорцем PRIMARY завжди дає коректний монітор.
             let m = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
-            // SAFETY: m получен выше.
+            // SAFETY: m отримано вище.
             let item = unsafe { interop.CreateForMonitor::<GraphicsCaptureItem>(m) }
                 .map_err(be("CreateForMonitor"))?;
             Ok((item, SourceKind::Monitor))
         }
         WindowsTarget::Monitor(h) => {
-            // SAFETY: валидность дескриптора — ответственность вызывающего; ошибка вернётся как Err.
+            // SAFETY: коректність дескриптора — відповідальність викликача; помилка повернеться як Err.
             let item =
                 unsafe { interop.CreateForMonitor::<GraphicsCaptureItem>(HMONITOR(h as *mut _)) }
                     .map_err(be("CreateForMonitor"))?;
             Ok((item, SourceKind::Monitor))
         }
         WindowsTarget::Window(h) => {
-            // SAFETY: см. выше.
+            // SAFETY: див. вище.
             let item = unsafe { interop.CreateForWindow::<GraphicsCaptureItem>(HWND(h as *mut _)) }
                 .map_err(be("CreateForWindow"))?;
             Ok((item, SourceKind::Window))
@@ -214,22 +214,22 @@ fn create_item(
         WindowsTarget::Picker { owner } => {
             if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
                 return Err(CaptureError::Unsupported(
-                    "Windows Graphics Capture недоступен (нужна Windows 10 1903+)".into(),
+                    "Windows Graphics Capture недоступний (потрібна Windows 10 1903+)".into(),
                 ));
             }
             let picker = GraphicsCapturePicker::new().map_err(be("GraphicsCapturePicker"))?;
             let init: IInitializeWithWindow = picker.cast().map_err(be("IInitializeWithWindow"))?;
-            // SAFETY: owner — HWND окна приложения (контракт WindowsTarget::Picker).
+            // SAFETY: owner — HWND вікна застосунку (контракт WindowsTarget::Picker).
             unsafe { init.Initialize(HWND(owner as *mut _)) }.map_err(be("Initialize(owner)"))?;
-            let _ = filter; // GraphicsCapturePicker сам предлагает и окна, и мониторы
+            let _ = filter; // GraphicsCapturePicker сам пропонує і вікна, і монітори
             let item = picker
                 .PickSingleItemAsync()
                 .map_err(be("PickSingleItemAsync"))?
                 .join()
                 .map_err(|e| {
-                    // null-результат библиотека отдаёт как ошибку: различить отмену
-                    // и сбой по коду нельзя, поэтому логируем исходную причину.
-                    warn!("выбор источника не вернул элемент: {e}");
+                    // null-результат бібліотека віддає як помилку: розрізнити скасування
+                    // і збій за кодом неможливо, тому журналюємо початкову причину.
+                    warn!("вибір джерела не повернув елемент: {e}");
                     CaptureError::Cancelled
                 })?;
             Ok((item, SourceKind::Unknown))
@@ -240,7 +240,7 @@ fn create_item(
 fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext, IDirect3DDevice)> {
     let mut device = None;
     let mut context = None;
-    // SAFETY: выходные указатели валидны на время вызова.
+    // SAFETY: вихідні вказівники коректні на час виклику.
     unsafe {
         D3D11CreateDevice(
             None,
@@ -256,17 +256,17 @@ fn create_device() -> Result<(ID3D11Device, ID3D11DeviceContext, IDirect3DDevice
     }
     .map_err(be("D3D11CreateDevice"))?;
     let device =
-        device.ok_or_else(|| CaptureError::Backend("D3D11CreateDevice: нет устройства".into()))?;
-    let context =
-        context.ok_or_else(|| CaptureError::Backend("D3D11CreateDevice: нет контекста".into()))?;
-    // Контекст используется из потока обработчика WGC и (при Recreate) из нашего —
-    // защита от гонок на уровне D3D.
+        device.ok_or_else(|| CaptureError::Backend("D3D11CreateDevice: немає пристрою".into()))?;
+    let context = context
+        .ok_or_else(|| CaptureError::Backend("D3D11CreateDevice: немає контексту".into()))?;
+    // Контекст використовується з потоку обробника WGC і (під час Recreate) з нашого —
+    // захист від перегонів на рівні D3D.
     if let Ok(mt) = device.cast::<ID3D11Multithread>() {
-        // SAFETY: вызов без указателей.
+        // SAFETY: виклик без вказівників.
         let _ = unsafe { mt.SetMultithreadProtected(true) };
     }
     let dxgi: IDXGIDevice = device.cast().map_err(be("IDXGIDevice"))?;
-    // SAFETY: dxgi — валидное устройство.
+    // SAFETY: dxgi — коректний пристрій.
     let winrt = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }
         .map_err(be("CreateDirect3D11DeviceFromDXGIDevice"))?
         .cast::<IDirect3DDevice>()
@@ -327,7 +327,7 @@ fn setup(
         .Closed(&TypedEventHandler::new(move |_, _| {
             let _ = st_status.send(StatusEvent::Ended {
                 stream: StreamKind::Video,
-                reason: "источник захвата закрыт (окно закрыто или монитор отключён)".into(),
+                reason: "джерело захоплення закрито (вікно закрито або монітор відключено)".into(),
             });
             Ok(())
         }))
@@ -336,9 +336,9 @@ fn setup(
     let session = pool
         .CreateCaptureSession(&item)
         .map_err(be("CreateCaptureSession"))?;
-    // Свойства новее Windows 10 1903: на старых системах ошибка — не повод отказаться.
+    // Властивості новіші за Windows 10 1903: на старих системах помилка — не привід відмовлятися.
     if let Err(e) = session.SetIsCursorCaptureEnabled(cursor == CursorMode::Embedded) {
-        debug!("SetIsCursorCaptureEnabled недоступен: {e}");
+        debug!("SetIsCursorCaptureEnabled недоступний: {e}");
     }
     session.StartCapture().map_err(be("StartCapture"))?;
 
@@ -361,11 +361,11 @@ fn on_frames(pool: &Direct3D11CaptureFramePool, state: &Arc<Mutex<State>>) {
         Ok(g) => g,
         Err(p) => p.into_inner(),
     };
-    // Забираем все накопленные кадры: событие не гарантирует «один кадр на вызов».
+    // Забираємо всі накопичені кадри: подія не гарантує «один кадр на виклик».
     while let Ok(frame) = pool.TryGetNextFrame() {
         let arrival = now_ns();
         if let Err(e) = process(pool, &mut st, &frame, arrival) {
-            warn!("кадр пропущен: {e}");
+            warn!("кадр пропущено: {e}");
         }
     }
 }
@@ -376,9 +376,9 @@ fn process(
     frame: &windows::Graphics::Capture::Direct3D11CaptureFrame,
     arrival: i64,
 ) -> windows::core::Result<()> {
-    // Нативная метка WGC: время кадра относительно загрузки системы, 100 нс.
-    // Принадлежность к QPC-шкале не гарантируется документацией — проверяем на
-    // правдоподобие и честно понижаем качество, если не сошлось.
+    // Нативна мітка WGC: час кадру відносно завантаження системи, 100 нс.
+    // Належність до шкали QPC документація не гарантує — перевіряємо на
+    // правдоподібність і чесно знижуємо якість, якщо не зійшлося.
     let native = hns_to_ns(frame.SystemRelativeTime()?.duration);
     let pts = if plausible_native_pts(native, arrival) {
         Timestamp {
@@ -389,7 +389,7 @@ fn process(
         st.non_native += 1;
         if st.non_native == 1 {
             warn!(
-                "SystemRelativeTime ({native} нс) вне окна правдоподобия QPC ({arrival} нс): используем Arrival"
+                "SystemRelativeTime ({native} нс) поза вікном правдоподібності QPC ({arrival} нс): використовуємо Arrival"
             );
         }
         Timestamp {
@@ -401,12 +401,12 @@ fn process(
     let content = frame.ContentSize()?;
     let (cw, ch) = (content.Width.max(0) as u32, content.Height.max(0) as u32);
     let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
-    // SAFETY: поверхность кадра — ID3D11Texture2D устройства, создавшего пул.
+    // SAFETY: поверхня кадру — ID3D11Texture2D пристрою, що створив пул.
     let tex: ID3D11Texture2D = unsafe { access.GetInterface()? };
     let mut desc = D3D11_TEXTURE2D_DESC::default();
-    // SAFETY: desc — валидный выходной указатель.
+    // SAFETY: desc — коректний вихідний вказівник.
     unsafe { tex.GetDesc(&mut desc) };
-    // Копируем только область содержимого (при уменьшении окна пул ещё старого размера).
+    // Копіюємо лише область вмісту (коли вікно зменшено, пул ще старого розміру).
     let w = if cw == 0 {
         desc.Width
     } else {
@@ -436,7 +436,7 @@ fn process(
             MiscFlags: 0,
         };
         let mut t = None;
-        // SAFETY: sdesc и выходной указатель валидны.
+        // SAFETY: sdesc і вихідний вказівник коректні.
         unsafe { st.device.CreateTexture2D(&sdesc, None, Some(&mut t))? };
         st.staging = t.map(|t| (t, w, h));
     }
@@ -454,13 +454,13 @@ fn process(
         bottom: h,
         back: 1,
     };
-    // SAFETY: обе текстуры принадлежат одному устройству; region в пределах источника (w,h ≤ desc).
+    // SAFETY: обидві текстури належать одному пристрою; region у межах джерела (w,h ≤ desc).
     unsafe {
         st.context
             .CopySubresourceRegion(&staging, 0, 0, 0, 0, &tex, 0, Some(&region));
     }
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-    // SAFETY: staging создана с CPU_ACCESS_READ.
+    // SAFETY: staging створено з CPU_ACCESS_READ.
     unsafe {
         st.context
             .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?
@@ -469,12 +469,12 @@ fn process(
     let pitch = mapped.RowPitch as usize;
     let mut data = vec![0u8; row * h as usize];
     for y in 0..h as usize {
-        // SAFETY: Map гарантирует h строк по RowPitch байт; row ≤ pitch.
+        // SAFETY: Map гарантує h рядків по RowPitch байтів; row ≤ pitch.
         let src =
             unsafe { std::slice::from_raw_parts((mapped.pData as *const u8).add(y * pitch), row) };
         data[y * row..(y + 1) * row].copy_from_slice(src);
     }
-    // SAFETY: парный к Map.
+    // SAFETY: парний до Map.
     unsafe { st.context.Unmap(&staging, 0) };
 
     let vf = VideoFrame {
@@ -499,8 +499,8 @@ fn process(
         Err(TrySendError::Disconnected(_)) => {}
     }
 
-    // Размер содержимого изменился (resize окна, смена режима монитора): пул
-    // пересоздаётся под новый размер; текущий кадр уже отдан.
+    // Розмір вмісту змінився (зміна розміру вікна, зміна режиму монітора): пул
+    // перестворюється під новий розмір; поточний кадр уже віддано.
     if needs_recreate(st.pool_size, (cw, ch)) {
         pool.Recreate(
             &st.winrt_device,
@@ -512,7 +512,7 @@ fn process(
             },
         )?;
         st.pool_size = (cw, ch);
-        debug!("пул кадров пересоздан: {cw}×{ch}");
+        debug!("пул кадрів перестворено: {cw}×{ch}");
     }
     Ok(())
 }

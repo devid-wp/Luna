@@ -8,6 +8,15 @@
 //!   `Preparing`…`Stopping` не покинути, доки сесію не закрито;
 //! * скасування під час системного діалогу не можна перервати, тому стан лишається
 //!   `Stopping`, доки діалог не повернеться, і лише тоді можна починати знову.
+//!
+//! Життєвий цикл однієї демонстрації:
+//!
+//! * кожна спроба (`begin`) — новий виклик [`CaptureProvider::start`], тобто новий
+//!   системний вибір джерела; попередню сесію ніколи не використовують повторно;
+//! * створеною сесією володіє лише [`ShareSession`] у `Inner::session`; її закриття
+//!   зупиняє читання медіа, задачу нагляду й саму `CaptureSession`. Якщо її скинуть
+//!   без явного закриття (помилка, паніка), те саме робить `Drop` полів;
+//! * поки є `ShareSession` або незавершений запуск, нова спроба неможлива.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -16,9 +25,10 @@ use luna_capture_api::{
     AudioRequest, Capabilities, CaptureError, CaptureRequest, CaptureSession, CursorMode,
     SourceFilter, SourceKind, StatusEvent, StreamKind, VideoRequest,
 };
-use luna_media::Broadcast;
+use luna_media::{Broadcast, VideoProfile};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use tokio::runtime::Handle;
+use tokio::sync::oneshot;
 
 use super::error::{ErrorKind, ShareError};
 use super::provider::{CaptureProvider, StartContext};
@@ -54,10 +64,20 @@ enum AudioStatus {
     Lost,
 }
 
-struct Active {
-    epoch: u64,
-    session: CaptureSession,
+/// Одна демонстрація від вибраного джерела до завершення.
+///
+/// Порядок полів важливий для `Drop`: спершу закривається сесія захоплення
+/// (backend припиняє надсилати кадри), потім зупиняються потоки читання,
+/// а скинутий `watch_stop` завершує задачу нагляду.
+struct ShareSession {
+    /// Номер спроби: задачі чужої (старої) спроби її не чіпають.
+    id: u64,
+    capture: CaptureSession,
     pump: Pump,
+    /// Сигнал зупинки задачі нагляду: спрацьовує, коли відправника скидають.
+    watch_stop: oneshot::Sender<()>,
+    /// Профіль якості, обраний перед запуском.
+    profile: VideoProfile,
     source: String,
     audio: AudioStatus,
     stats: String,
@@ -68,12 +88,30 @@ struct Active {
     last_frames: u64,
 }
 
+impl ShareSession {
+    /// Явне закриття (блокує: чекає backend і потоки) — викликати поза UI-потоком.
+    fn close(self) {
+        let Self {
+            capture,
+            pump,
+            watch_stop,
+            ..
+        } = self;
+        drop(watch_stop);
+        pump.request_stop();
+        capture.stop();
+        pump.join();
+    }
+}
+
 struct Inner {
     machine: ShareMachine,
     /// Системний діалог/запуск ще не повернувся.
     start_pending: bool,
-    epoch: u64,
-    active: Option<Active>,
+    /// Номер останньої спроби запуску.
+    attempt: u64,
+    /// Єдиний власник поточної демонстрації.
+    session: Option<ShareSession>,
     audio_on: Option<bool>,
 }
 
@@ -109,8 +147,8 @@ impl ShareController {
                 inner: Mutex::new(Inner {
                     machine: ShareMachine::new(PAUSE_SUPPORTED),
                     start_pending: false,
-                    epoch: 0,
-                    active: None,
+                    attempt: 0,
+                    session: None,
                     audio_on: None,
                 }),
             }),
@@ -160,17 +198,24 @@ impl ShareController {
         }
     }
 
-    /// Запуск захоплення: відкриває системний вибір джерела.
-    pub fn begin(&self, choice: SourceChoice, audio: bool, ctx: StartContext) {
-        let epoch = {
+    /// Запуск захоплення: щоразу заново відкриває системний вибір джерела.
+    pub fn begin(
+        &self,
+        choice: SourceChoice,
+        audio: bool,
+        profile: VideoProfile,
+        ctx: StartContext,
+    ) {
+        let attempt = {
             let mut inner = self.lock();
             if !self.step(&mut inner, |m| m.prepare()) {
                 return;
             }
+            debug_assert!(inner.session.is_none() && !inner.start_pending);
             inner.start_pending = true;
-            inner.epoch += 1;
+            inner.attempt += 1;
             self.publish(&mut inner);
-            inner.epoch
+            inner.attempt
         };
         let audio = audio && self.shared.caps.system_audio;
         let request = CaptureRequest {
@@ -191,7 +236,7 @@ impl ShareController {
             let result = tokio::task::spawn_blocking(move || provider.start(request, ctx))
                 .await
                 .unwrap_or_else(|e| Err(CaptureError::Backend(format!("збій запуску: {e}"))));
-            this.finish_start(epoch, audio, result).await;
+            this.finish_start(attempt, audio, profile, result).await;
         });
     }
 
@@ -199,11 +244,13 @@ impl ShareController {
     pub fn go_live(&self) {
         let mut inner = self.lock();
         if self.step(&mut inner, |m| m.go_live()) {
-            let audio = inner
-                .active
+            let (audio, profile) = inner
+                .session
                 .as_ref()
-                .is_some_and(|a| a.audio == AudioStatus::On);
-            self.shared.broadcast.go_live(audio);
+                .map_or((false, VideoProfile::default()), |a| {
+                    (a.audio == AudioStatus::On, a.profile)
+                });
+            self.shared.broadcast.go_live(audio, profile);
             self.publish(&mut inner);
         }
     }
@@ -223,20 +270,17 @@ impl ShareController {
     }
 
     /// Завершення або скасування в будь-якому стані, де є що завершувати.
+    ///
+    /// Перехід у `Stopping` і вилучення сесії відбуваються одразу, під замком;
+    /// у фоні лишається тільки закриття. Інакше відкладена зупинка могла б
+    /// спрацювати вже на наступній спробі.
     pub fn stop(&self) {
-        {
-            let mut inner = self.lock();
-            if inner.start_pending && matches!(inner.machine.state(), ShareState::Preparing) {
-                // Діалог ще відкритий; запуск, що повернеться, сам закриє сесію.
-                if self.step(&mut inner, |m| m.begin_stop()) {
-                    self.publish(&mut inner);
-                }
-                return;
-            }
-        }
+        let Some(session) = self.take_for_stop() else {
+            return;
+        };
         let this = self.clone();
         self.shared.runtime.spawn(async move {
-            this.stop_active(None).await;
+            this.finish_stop(session, None).await;
         });
     }
 
@@ -258,17 +302,14 @@ impl ShareController {
         }
     }
 
-    /// Синхронна зупинка при закритті вікна.
+    /// Синхронна зупинка при закритті вікна. Відкритий системний діалог не
+    /// чекаємо: сесію, яку він поверне, закриє `finish_start` (або її `Drop`).
     pub fn shutdown(&self) {
-        {
-            let mut inner = self.lock();
-            if inner.start_pending {
-                // Діалог неможливо перервати; процес завершується, сесії ще немає.
-                let _ = inner.machine.begin_stop();
-                return;
-            }
+        if let Some(session) = self.take_for_stop() {
+            self.shared
+                .runtime
+                .block_on(self.finish_stop(session, None));
         }
-        self.shared.runtime.block_on(self.stop_active(None));
     }
 
     #[cfg(test)]
@@ -298,22 +339,24 @@ impl ShareController {
 
     async fn finish_start(
         &self,
-        epoch: u64,
+        attempt: u64,
         audio_requested: bool,
+        profile: VideoProfile,
         result: Result<CaptureSession, CaptureError>,
     ) {
         let leftover = {
             let mut inner = self.lock();
             inner.start_pending = false;
             match (inner.machine.state().clone(), result) {
-                (ShareState::Preparing, Ok(session)) => {
-                    let active = self.activate(epoch, audio_requested, session);
-                    inner.active = Some(active);
+                (ShareState::Preparing, Ok(capture)) => {
+                    let (session, watch_stop) =
+                        self.activate(attempt, audio_requested, profile, capture);
+                    inner.session = Some(session);
                     self.publish(&mut inner);
                     let this = self.clone();
                     self.shared
                         .runtime
-                        .spawn(async move { this.watch(epoch).await });
+                        .spawn(async move { this.watch(attempt, watch_stop).await });
                     return;
                 }
                 (ShareState::Preparing, Err(error)) => {
@@ -338,8 +381,14 @@ impl ShareController {
         self.publish(&mut inner);
     }
 
-    fn activate(&self, epoch: u64, audio_requested: bool, mut session: CaptureSession) -> Active {
-        let info = session.info().clone();
+    fn activate(
+        &self,
+        id: u64,
+        audio_requested: bool,
+        profile: VideoProfile,
+        mut capture: CaptureSession,
+    ) -> (ShareSession, oneshot::Receiver<()>) {
+        let info = capture.info().clone();
         let source = match &info.video {
             Some(v) => describe_source(v.kind, v.size),
             None => texts::SOURCE_GENERIC.to_owned(),
@@ -355,16 +404,19 @@ impl ShareController {
         let preview = self.shared.publish.preview.clone();
         let sink: Arc<dyn luna_media::MediaSink> = self.shared.broadcast.clone();
         let pump = Pump::start(
-            session.take_video(),
-            session.take_audio(),
+            capture.take_video(),
+            capture.take_audio(),
             sink,
             Arc::new(move |image| preview(Some(image))),
         );
         let now = Instant::now();
-        Active {
-            epoch,
-            session,
+        let (watch_stop, watch_rx) = oneshot::channel();
+        let session = ShareSession {
+            id,
+            capture,
             pump,
+            watch_stop,
+            profile,
             source,
             audio,
             stats: String::new(),
@@ -372,23 +424,29 @@ impl ShareController {
             started: now,
             last_tick: now,
             last_frames: 0,
-        }
+        };
+        (session, watch_rx)
     }
 
     /// Раз на 200 мс: події backend'а, підтвердження першого кадру, статистика.
-    async fn watch(&self, epoch: u64) {
+    /// Завершується, щойно її сесію закрили (`stop` спрацьовує).
+    async fn watch(&self, id: u64, mut stop: oneshot::Receiver<()>) {
         let mut tick = tokio::time::interval(Duration::from_millis(200));
         loop {
-            tick.tick().await;
+            tokio::select! {
+                _ = tick.tick() => {}
+                _ = &mut stop => return,
+            }
             let fatal = {
                 let mut inner = self.lock();
-                let preparing = matches!(inner.machine.state(), ShareState::Preparing);
-                let Some(a) = inner.active.as_mut().filter(|a| a.epoch == epoch) else {
+                let inner_state = inner.machine.state().clone();
+                let preparing = matches!(inner_state, ShareState::Preparing);
+                let Some(a) = inner.session.as_mut().filter(|a| a.id == id) else {
                     return;
                 };
                 let mut changed = false;
                 let mut fatal = None;
-                while let Ok(event) = a.session.status().try_recv() {
+                while let Ok(event) = a.capture.status().try_recv() {
                     match event {
                         StatusEvent::Ended {
                             stream: StreamKind::Video,
@@ -425,9 +483,20 @@ impl ShareController {
                 let dt = a.last_tick.elapsed();
                 if dt >= Duration::from_secs(1) {
                     let fps = (frames - a.last_frames) as f64 / dt.as_secs_f64();
-                    a.stats = match size {
-                        Some((w, h)) => texts::stats(w, h, fps),
-                        None => String::new(),
+                    let live = matches!(inner_state, ShareState::Live);
+                    a.stats = match (live, self.shared.broadcast.stats()) {
+                        // Під час трансляції — те, що справді отримують учні.
+                        (true, Some(s)) => texts::live_stats(
+                            fps,
+                            s.encoder_fps,
+                            s.size,
+                            s.bitrate_kbps,
+                            (s.viewers.reporting > 0).then_some(s.viewers.render_fps_avg),
+                        ),
+                        _ => match size {
+                            Some((w, h)) => texts::stats(w, h, fps),
+                            None => String::new(),
+                        },
                     };
                     a.last_tick = Instant::now();
                     a.last_frames = frames;
@@ -451,33 +520,49 @@ impl ShareController {
                 if changed && fatal.is_none() {
                     self.publish(&mut inner);
                 }
-                fatal
+                match fatal {
+                    Some(error) => self
+                        .take_for_stop_locked(&mut inner)
+                        .map(|session| (session, error)),
+                    None => None,
+                }
             };
-            if let Some(error) = fatal {
-                self.stop_active(Some(error)).await;
+            if let Some((session, error)) = fatal {
+                self.finish_stop(session, Some(error)).await;
                 return;
             }
         }
     }
 
-    /// Закриває сесію (якщо вона є) і завершує перехід `Stopping → Idle | Error`.
-    async fn stop_active(&self, outcome: Option<ShareError>) {
-        let active = {
-            let mut inner = self.lock();
-            if !self.step(&mut inner, |m| m.begin_stop()) {
-                return;
-            }
-            self.publish(&mut inner);
-            inner.active.take()
-        };
-        if let Some(a) = active {
-            a.pump.request_stop();
-            let Active { session, pump, .. } = a;
-            let _ = tokio::task::spawn_blocking(move || {
-                session.stop();
-                pump.join();
-            })
-            .await;
+    /// Під замком: перехід у `Stopping` і вилучення сесії.
+    ///
+    /// * `None` — зупиняти нічого (або запуск ще чекає системний діалог: тоді
+    ///   стан стає `Stopping`, а завершить його `finish_start`);
+    /// * `Some(сесія)` — викликач мусить передати її в [`Self::finish_stop`].
+    fn take_for_stop(&self) -> Option<Option<ShareSession>> {
+        let mut inner = self.lock();
+        self.take_for_stop_locked(&mut inner)
+    }
+
+    fn take_for_stop_locked(&self, inner: &mut Inner) -> Option<Option<ShareSession>> {
+        if !self.step(inner, |m| m.begin_stop()) {
+            return None;
+        }
+        self.publish(inner);
+        if inner.start_pending {
+            debug_assert!(inner.session.is_none());
+            return None;
+        }
+        Some(inner.session.take())
+    }
+
+    /// Закриває вилучену сесію (якщо вона є) і завершує перехід
+    /// `Stopping → Idle | Error`. Наступна спроба можлива лише після цього.
+    async fn finish_stop(&self, session: Option<ShareSession>, outcome: Option<ShareError>) {
+        if let Some(session) = session {
+            // Якщо задачу скасують, `JoinHandle` не зупиняє `spawn_blocking`:
+            // сесію все одно буде закрито до кінця.
+            let _ = tokio::task::spawn_blocking(move || session.close()).await;
         }
         // Учні дізнаються про завершення, а медіа-з'єднання закриваються.
         self.shared.broadcast.stop();
@@ -510,7 +595,7 @@ impl ShareController {
             ShareState::Stopping => (Stage::Stopping, None),
             ShareState::Error(e) => (Stage::Error, Some(e.clone())),
         };
-        let active = inner.active.as_ref();
+        let active = inner.session.as_ref();
         ShareView {
             stage,
             available,

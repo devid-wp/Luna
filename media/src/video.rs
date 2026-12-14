@@ -4,7 +4,8 @@ use luna_capture_api::{FrameData, PixelFormat, VideoFrame};
 use openh264::OpenH264API;
 use openh264::Timestamp;
 use openh264::encoder::{
-    BitRate, Encoder, EncoderConfig, FrameRate, Profile, RateControlMode, UsageType, VuiConfig,
+    BitRate, Complexity, Encoder, EncoderConfig, FrameRate, Profile, RateControlMode, UsageType,
+    VuiConfig,
 };
 use openh264::formats::YUVSource;
 
@@ -14,17 +15,43 @@ pub struct VideoLimits {
     pub max_width: u32,
     pub max_height: u32,
     pub bitrate_bps: u32,
+    /// Скільки кадрів за секунду подається кодувальнику. OpenH264 цього ліміту сам
+    /// не дотримується: зайві кадри відкидає [`crate::MediaHub`] ще до перетворення.
     pub fps: u32,
+}
+
+/// Профіль якості демонстрації — єдиний вибір, який бачить учитель.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VideoProfile {
+    /// 1920×1080, 30 к/с, до 6 Мбіт/с на учня.
+    #[default]
+    Full,
+    /// 1280×720, 30 к/с, до 4 Мбіт/с: для слабкого Wi-Fi або багатьох учнів.
+    Economy,
+}
+
+impl VideoProfile {
+    pub fn limits(self) -> VideoLimits {
+        match self {
+            Self::Full => VideoLimits {
+                max_width: 1920,
+                max_height: 1080,
+                bitrate_bps: 6_000_000,
+                fps: 30,
+            },
+            Self::Economy => VideoLimits {
+                max_width: 1280,
+                max_height: 720,
+                bitrate_bps: 4_000_000,
+                fps: 30,
+            },
+        }
+    }
 }
 
 impl Default for VideoLimits {
     fn default() -> Self {
-        Self {
-            max_width: 1920,
-            max_height: 1080,
-            bitrate_bps: 4_000_000,
-            fps: 30,
-        }
+        VideoProfile::Full.limits()
     }
 }
 
@@ -65,7 +92,18 @@ pub fn output_size(w: u32, h: u32, limits: &VideoLimits) -> (usize, usize) {
     (even(w as f64 * scale), even(h as f64 * scale))
 }
 
+/// Скільки потоків ділять перетворення одного кадру (смуги рядків).
+fn conversion_threads() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .clamp(1, 4)
+}
+
 /// Перетворює кадр захоплення на I420 потрібного розміру. `None` — формат не підтримано.
+///
+/// Один прохід: кожен вихідний піксель обчислюється один раз (при зменшенні — середнє
+/// блоку 2×2 джерела), з тих самих значень береться кольоровість блоку 2×2 виходу.
+/// Кадр ділиться на смуги рядків, які обробляються паралельно.
 pub fn convert(frame: &VideoFrame, limits: &VideoLimits) -> Option<Yuv> {
     let FrameData::Cpu(data) = &frame.data else {
         return None;
@@ -75,11 +113,11 @@ pub fn convert(frame: &VideoFrame, limits: &VideoLimits) -> Option<Yuv> {
     }
     let (sw, sh) = (frame.width as usize, frame.height as usize);
     let stride = frame.stride as usize;
-    if data.len() < stride * (sh - 1) + sw * 4 {
+    if stride < sw * 4 || data.len() < stride * (sh - 1) + sw * 4 {
         return None;
     }
     // Зміщення каналів у пікселі: індекси R, G, B у чотирьох байтах.
-    let (ri, gi, bi) = match frame.format {
+    let channels = match frame.format {
         PixelFormat::Bgrx | PixelFormat::Bgra => (2, 1, 0),
         PixelFormat::Rgbx | PixelFormat::Rgba => (0, 1, 2),
         _ => return None,
@@ -92,108 +130,109 @@ pub fn convert(frame: &VideoFrame, limits: &VideoLimits) -> Option<Yuv> {
         u: vec![0; ow * oh / 4],
         v: vec![0; ow * oh / 4],
     };
-    if ow == sw && oh == sh {
-        convert_same_size(data, stride, (ri, gi, bi), &mut yuv);
-        return Some(yuv);
-    }
-    // Координати вихідних пікселів у джерелі (фіксована кома 16.16): кожен піксель —
-    // середнє блоку 2×2 при зменшенні (для 1:1 береться один піксель).
-    let down = ow < sw || oh < sh;
-    let xs: Vec<usize> = (0..ow).map(|x| (x * sw / ow).min(sw - 1)).collect();
-    let rgb_at = |x: usize, y: usize| -> (i32, i32, i32) {
-        let o = y * stride + x * 4;
-        if down {
-            let x1 = (x + 1).min(sw - 1);
-            let y1 = (y + 1).min(sh - 1);
-            let o10 = y * stride + x1 * 4;
-            let o01 = y1 * stride + x * 4;
-            let o11 = y1 * stride + x1 * 4;
+    let src = Source {
+        data,
+        stride,
+        sw,
+        sh,
+        channels,
+        down: ow < sw || oh < sh,
+        xs: (0..ow).map(|x| (x * sw / ow).min(sw - 1)).collect(),
+        ys: (0..oh).map(|y| (y * sh / oh).min(sh - 1)).collect(),
+    };
+    // Смуги з парною кількістю рядків: кольоровість рахується блоками 2×2.
+    let pairs = oh / 2;
+    let threads = conversion_threads().min(pairs.max(1));
+    let pairs_per_band = pairs.div_ceil(threads);
+    let half = ow / 2;
+    std::thread::scope(|scope| {
+        let mut y_rest = &mut yuv.y[..];
+        let mut u_rest = &mut yuv.u[..];
+        let mut v_rest = &mut yuv.v[..];
+        let mut first_pair = 0;
+        while first_pair < pairs {
+            let n = pairs_per_band.min(pairs - first_pair);
+            let (yb, yr) = y_rest.split_at_mut(n * 2 * ow);
+            let (ub, ur) = u_rest.split_at_mut(n * half);
+            let (vb, vr) = v_rest.split_at_mut(n * half);
+            (y_rest, u_rest, v_rest) = (yr, ur, vr);
+            let src = &src;
+            let mut band = move || src.band(first_pair, yb, ub, vb, ow);
+            if first_pair + n >= pairs {
+                band(); // остання смуга — у поточному потоці
+            } else {
+                scope.spawn(band);
+            }
+            first_pair += n;
+        }
+    });
+    Some(yuv)
+}
+
+/// Джерело перетворення: дані кадру й відповідність вихідних координат вхідним.
+struct Source<'a> {
+    data: &'a [u8],
+    stride: usize,
+    sw: usize,
+    sh: usize,
+    channels: (usize, usize, usize),
+    down: bool,
+    xs: Vec<usize>,
+    ys: Vec<usize>,
+}
+
+impl Source<'_> {
+    #[inline(always)]
+    fn rgb(&self, x: usize, y: usize) -> (i32, i32, i32) {
+        let (ri, gi, bi) = self.channels;
+        let d = self.data;
+        let o = y * self.stride + x * 4;
+        if self.down {
+            let o10 = y * self.stride + (x + 1).min(self.sw - 1) * 4;
+            let o01 = (y + 1).min(self.sh - 1) * self.stride + x * 4;
+            let o11 = (y + 1).min(self.sh - 1) * self.stride + (x + 1).min(self.sw - 1) * 4;
             let avg = |i: usize| {
-                (data[o + i] as i32
-                    + data[o10 + i] as i32
-                    + data[o01 + i] as i32
-                    + data[o11 + i] as i32
-                    + 2)
+                (d[o + i] as i32 + d[o10 + i] as i32 + d[o01 + i] as i32 + d[o11 + i] as i32 + 2)
                     >> 2
             };
             (avg(ri), avg(gi), avg(bi))
         } else {
-            (
-                data[o + ri] as i32,
-                data[o + gi] as i32,
-                data[o + bi] as i32,
-            )
-        }
-    };
-    for oy in 0..oh {
-        let sy = (oy * sh / oh).min(sh - 1);
-        let row = &mut yuv.y[oy * ow..(oy + 1) * ow];
-        for (ox, out) in row.iter_mut().enumerate() {
-            let (r, g, b) = rgb_at(xs[ox], sy);
-            *out = (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8;
+            (d[o + ri] as i32, d[o + gi] as i32, d[o + bi] as i32)
         }
     }
-    // Кольоровість: середнє чотирьох вихідних пікселів (беремо з джерела тими самими координатами).
-    for cy in 0..oh / 2 {
-        let sy0 = ((cy * 2) * sh / oh).min(sh - 1);
-        let sy1 = ((cy * 2 + 1) * sh / oh).min(sh - 1);
-        for cx in 0..ow / 2 {
-            let sx0 = xs[cx * 2];
-            let sx1 = xs[cx * 2 + 1];
-            let p = [
-                rgb_at(sx0, sy0),
-                rgb_at(sx1, sy0),
-                rgb_at(sx0, sy1),
-                rgb_at(sx1, sy1),
-            ];
-            let (r, g, b) = p
-                .iter()
-                .fold((0, 0, 0), |a, c| (a.0 + c.0, a.1 + c.1, a.2 + c.2));
-            let (r, g, b) = ((r + 2) >> 2, (g + 2) >> 2, (b + 2) >> 2);
-            yuv.u[cy * (ow / 2) + cx] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128) as u8;
-            yuv.v[cy * (ow / 2) + cx] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128) as u8;
-        }
-    }
-    Some(yuv)
-}
 
-/// Швидкий шлях без масштабування (типовий для екранів до 1080p): один прохід по парах рядків.
-fn convert_same_size(
-    data: &[u8],
-    stride: usize,
-    (ri, gi, bi): (usize, usize, usize),
-    yuv: &mut Yuv,
-) {
-    let (w, h) = (yuv.width, yuv.height);
-    let y_of = |p: &[u8]| -> i32 {
-        ((66 * p[ri] as i32 + 129 * p[gi] as i32 + 25 * p[bi] as i32 + 128) >> 8) + 16
-    };
-    for cy in 0..h / 2 {
-        let row0 = &data[(cy * 2) * stride..(cy * 2) * stride + w * 4];
-        let row1 = &data[(cy * 2 + 1) * stride..(cy * 2 + 1) * stride + w * 4];
-        let (y0, y1) = yuv.y[cy * 2 * w..(cy * 2 + 2) * w].split_at_mut(w);
-        let urow = &mut yuv.u[cy * (w / 2)..(cy + 1) * (w / 2)];
-        let vrow = &mut yuv.v[cy * (w / 2)..(cy + 1) * (w / 2)];
-        for cx in 0..w / 2 {
-            let px = [
-                &row0[cx * 8..cx * 8 + 4],
-                &row0[cx * 8 + 4..cx * 8 + 8],
-                &row1[cx * 8..cx * 8 + 4],
-                &row1[cx * 8 + 4..cx * 8 + 8],
-            ];
-            y0[cx * 2] = y_of(px[0]) as u8;
-            y0[cx * 2 + 1] = y_of(px[1]) as u8;
-            y1[cx * 2] = y_of(px[2]) as u8;
-            y1[cx * 2 + 1] = y_of(px[3]) as u8;
-            let (mut r, mut g, mut b) = (2, 2, 2);
-            for p in px {
-                r += p[ri] as i32;
-                g += p[gi] as i32;
-                b += p[bi] as i32;
+    /// Пари вихідних рядків починаючи з `first_pair`: заповнює Y, U, V своєї смуги.
+    fn band(&self, first_pair: usize, y: &mut [u8], u: &mut [u8], v: &mut [u8], ow: usize) {
+        let half = ow / 2;
+        let luma =
+            |(r, g, b): (i32, i32, i32)| (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8;
+        for (pair, (urow, vrow)) in u
+            .chunks_exact_mut(half)
+            .zip(v.chunks_exact_mut(half))
+            .enumerate()
+        {
+            let oy = (first_pair + pair) * 2;
+            let (sy0, sy1) = (self.ys[oy], self.ys[oy + 1]);
+            let rows = &mut y[pair * 2 * ow..(pair * 2 + 2) * ow];
+            let (y0, y1) = rows.split_at_mut(ow);
+            for cx in 0..half {
+                let (sx0, sx1) = (self.xs[cx * 2], self.xs[cx * 2 + 1]);
+                let p = [
+                    self.rgb(sx0, sy0),
+                    self.rgb(sx1, sy0),
+                    self.rgb(sx0, sy1),
+                    self.rgb(sx1, sy1),
+                ];
+                y0[cx * 2] = luma(p[0]);
+                y0[cx * 2 + 1] = luma(p[1]);
+                y1[cx * 2] = luma(p[2]);
+                y1[cx * 2 + 1] = luma(p[3]);
+                let r = (p[0].0 + p[1].0 + p[2].0 + p[3].0 + 2) >> 2;
+                let g = (p[0].1 + p[1].1 + p[2].1 + p[3].1 + 2) >> 2;
+                let b = (p[0].2 + p[1].2 + p[2].2 + p[3].2 + 2) >> 2;
+                urow[cx] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128) as u8;
+                vrow[cx] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128) as u8;
             }
-            let (r, g, b) = (r >> 2, g >> 2, b >> 2);
-            urow[cx] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128) as u8;
-            vrow[cx] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128) as u8;
         }
     }
 }
@@ -214,6 +253,12 @@ impl VideoEncoder {
             .max_frame_rate(FrameRate::from_hz(limits.fps as f32))
             .profile(Profile::Baseline)
             .skip_frames(true)
+            // Low: на «важкому» відео 1080p — 23 мс на кадр замість 35 при тій самій
+            // якості за бітрейтом (examples/encoder_bench.rs); 30 к/с вміщуються.
+            .complexity(Complexity::Low)
+            // Для екранного вмісту OpenH264 їх не підтримує й вимикає сам (з попередженням).
+            .adaptive_quantization(false)
+            .background_detection(false)
             .vui(VuiConfig::bt601());
         let encoder = Encoder::with_api_config(OpenH264API::from_source(), config)
             .map_err(|e| format!("{e}"))?;

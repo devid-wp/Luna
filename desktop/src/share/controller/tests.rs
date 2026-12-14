@@ -1,7 +1,8 @@
 //! Тести на фейковому backend'і: справжнього захоплення тут немає.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Sender, SyncSender};
+use std::sync::mpsc::{self, SendError, Sender, SyncSender, TrySendError};
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
@@ -16,49 +17,92 @@ use luna_media::NullBroadcast;
 
 #[derive(Default)]
 struct Counters {
+    /// Скільки разів відкривався системний вибір джерела (виклики `start`).
     starts: AtomicUsize,
     stops: AtomicUsize,
+    /// Живі сесії захоплення.
     live: AtomicUsize,
     max_live: AtomicUsize,
+    /// Живі сесії плюс запуски, що ще тривають (відкритий діалог).
+    busy: AtomicUsize,
+    max_busy: AtomicUsize,
 }
 
-struct FakeHandle(Arc<Counters>);
+impl Counters {
+    fn enter(&self) {
+        let busy = self.busy.fetch_add(1, Ordering::SeqCst) + 1;
+        self.max_busy.fetch_max(busy, Ordering::SeqCst);
+    }
+    fn leave(&self) {
+        self.busy.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+struct FakeHandle {
+    c: Arc<Counters>,
+    stopped: bool,
+}
 
 impl SessionHandle for FakeHandle {
     fn stop(&mut self) {
-        // Drop тоже зупиняє, тож рахуємо лише перший виклик.
-        if self.0.live.load(Ordering::SeqCst) > 0 {
-            self.0.live.fetch_sub(1, Ordering::SeqCst);
-            self.0.stops.fetch_add(1, Ordering::SeqCst);
+        // Drop теж зупиняє, тож рахуємо лише перший виклик цієї сесії.
+        if !std::mem::replace(&mut self.stopped, true) {
+            self.c.live.fetch_sub(1, Ordering::SeqCst);
+            self.c.stops.fetch_add(1, Ordering::SeqCst);
+            self.c.leave();
         }
     }
 }
 
-/// Що фейк робить на `start`.
+/// Що фейк робить на черговому `start`.
+#[derive(Clone, Copy)]
 enum Plan {
     Succeed,
     Fail(fn() -> CaptureError),
 }
 
+/// Канали, якими фейк «живить» одну сесію.
+struct Feed {
+    frames: SyncSender<VideoFrame>,
+    status: Sender<StatusEvent>,
+}
+
 struct Fake {
     c: Arc<Counters>,
-    plan: Plan,
+    /// Сценарії для наступних `start`; коли черга порожня — успіх.
+    plans: Mutex<VecDeque<Plan>>,
     /// Блокує `start`, імітуючи відкритий системний діалог.
     gate: (Mutex<bool>, Condvar),
-    gated: bool,
-    frames: Mutex<Option<SyncSender<VideoFrame>>>,
-    status: Mutex<Option<Sender<StatusEvent>>>,
+    /// Канали кожної створеної сесії, по порядку.
+    feeds: Mutex<Vec<Feed>>,
+}
+
+fn frame() -> VideoFrame {
+    VideoFrame {
+        pts: Timestamp {
+            pts_ns: 0,
+            quality: TimestampQuality::Arrival,
+        },
+        seq: 0,
+        width: 4,
+        height: 2,
+        stride: 16,
+        format: PixelFormat::Bgrx,
+        data: FrameData::Cpu(vec![0; 32]),
+    }
 }
 
 impl Fake {
     fn new(plan: Plan, gated: bool) -> Arc<Self> {
+        Self::with_plans([plan], gated)
+    }
+
+    fn with_plans(plans: impl IntoIterator<Item = Plan>, gated: bool) -> Arc<Self> {
         Arc::new(Self {
             c: Arc::default(),
-            plan,
+            plans: Mutex::new(plans.into_iter().collect()),
             gate: (Mutex::new(!gated), Condvar::new()),
-            gated,
-            frames: Mutex::new(None),
-            status: Mutex::new(None),
+            feeds: Mutex::new(Vec::new()),
         })
     }
 
@@ -67,25 +111,34 @@ impl Fake {
         self.gate.1.notify_all();
     }
 
+    fn sessions(&self) -> usize {
+        self.feeds.lock().unwrap().len()
+    }
+
+    /// Чи закрито всі канали сесії номер `n` (з нуля) з боку Luna.
+    fn feed_closed(&self, n: usize) -> bool {
+        let feeds = self.feeds.lock().unwrap();
+        let f = &feeds[n];
+        matches!(
+            f.frames.try_send(frame()),
+            Err(TrySendError::Disconnected(_))
+        ) && matches!(
+            f.status.send(StatusEvent::Dropped {
+                stream: StreamKind::Video,
+                count: 0
+            }),
+            Err(SendError(_))
+        )
+    }
+
     fn send_frame(&self) {
-        let tx = self.frames.lock().unwrap().clone().expect("сесії немає");
-        let _ = tx.try_send(VideoFrame {
-            pts: Timestamp {
-                pts_ns: 0,
-                quality: TimestampQuality::Arrival,
-            },
-            seq: 0,
-            width: 4,
-            height: 2,
-            stride: 16,
-            format: PixelFormat::Bgrx,
-            data: FrameData::Cpu(vec![0; 32]),
-        });
+        let feeds = self.feeds.lock().unwrap();
+        let _ = feeds.last().expect("сесії немає").frames.try_send(frame());
     }
 
     fn send_status(&self, e: StatusEvent) {
-        let tx = self.status.lock().unwrap().clone().expect("сесії немає");
-        tx.send(e).unwrap();
+        let feeds = self.feeds.lock().unwrap();
+        feeds.last().expect("сесії немає").status.send(e).unwrap();
     }
 }
 
@@ -105,24 +158,37 @@ impl CaptureProvider for Fake {
         _ctx: StartContext,
     ) -> Result<CaptureSession, CaptureError> {
         self.c.starts.fetch_add(1, Ordering::SeqCst);
-        if self.gated {
+        self.c.enter();
+        {
             let (m, cv) = &self.gate;
             let _g = cv.wait_while(m.lock().unwrap(), |open| !*open).unwrap();
         }
-        if let Plan::Fail(f) = &self.plan {
+        let plan = self
+            .plans
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(Plan::Succeed);
+        if let Plan::Fail(f) = plan {
+            self.c.leave();
             return Err(f());
         }
         let live = self.c.live.fetch_add(1, Ordering::SeqCst) + 1;
         self.c.max_live.fetch_max(live, Ordering::SeqCst);
         let (vtx, vrx) = mpsc::sync_channel(4);
         let (stx, srx) = mpsc::channel();
-        *self.frames.lock().unwrap() = Some(vtx);
-        *self.status.lock().unwrap() = Some(stx);
+        self.feeds.lock().unwrap().push(Feed {
+            frames: vtx,
+            status: stx,
+        });
         Ok(CaptureSession::new(
             Some(vrx),
             None,
             srx,
-            Box::new(FakeHandle(self.c.clone())),
+            Box::new(FakeHandle {
+                c: self.c.clone(),
+                stopped: false,
+            }),
             SessionInfo {
                 clock: ClockDomain::LinuxMonotonic,
                 video: Some(VideoSourceInfo {
@@ -166,8 +232,12 @@ impl luna_media::MediaSink for Recorder {
 }
 
 impl Broadcast for Recorder {
-    fn go_live(&self, audio: bool) {
-        self.calls.lock().unwrap().push(format!("go_live({audio})"));
+    fn go_live(&self, audio: bool, profile: VideoProfile) {
+        let call = match profile {
+            VideoProfile::Full => format!("go_live({audio})"),
+            VideoProfile::Economy => format!("go_live({audio}, 720p)"),
+        };
+        self.calls.lock().unwrap().push(call);
     }
     fn audio_lost(&self) {
         self.calls.lock().unwrap().push("audio_lost".into());
@@ -188,12 +258,15 @@ fn harness(plan: Plan, gated: bool) -> Harness {
 }
 
 fn harness_with(plan: Plan, gated: bool, broadcast: Arc<dyn Broadcast>) -> Harness {
+    harness_full(Fake::new(plan, gated), broadcast)
+}
+
+fn harness_full(fake: Arc<Fake>, broadcast: Arc<dyn Broadcast>) -> Harness {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()
         .unwrap();
-    let fake = Fake::new(plan, gated);
     let views = Arc::new(Mutex::new(Vec::new()));
     let v = views.clone();
     let ctl = ShareController::new(
@@ -225,8 +298,12 @@ fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
 
 fn start(h: &Harness) {
     h.ctl.open();
-    h.ctl
-        .begin(SourceChoice::Screen, true, StartContext::default());
+    h.ctl.begin(
+        SourceChoice::Screen,
+        true,
+        VideoProfile::Full,
+        StartContext::default(),
+    );
 }
 
 #[test]
@@ -284,13 +361,21 @@ fn second_start_while_dialog_is_open_is_ignored() {
     wait_for("start", || h.fake.c.starts.load(Ordering::SeqCst) == 1);
     for _ in 0..3 {
         h.ctl.open();
-        h.ctl
-            .begin(SourceChoice::Window, false, StartContext::default());
+        h.ctl.begin(
+            SourceChoice::Window,
+            false,
+            VideoProfile::Full,
+            StartContext::default(),
+        );
     }
     h.fake.release();
     wait_for("сесія", || h.fake.c.live.load(Ordering::SeqCst) == 1);
-    h.ctl
-        .begin(SourceChoice::Screen, true, StartContext::default());
+    h.ctl.begin(
+        SourceChoice::Screen,
+        true,
+        VideoProfile::Full,
+        StartContext::default(),
+    );
     assert_eq!(h.fake.c.starts.load(Ordering::SeqCst), 1);
     h.ctl.stop();
     wait_for("Idle", || h.ctl.state() == ShareState::Idle);
@@ -306,8 +391,12 @@ fn cancel_while_dialog_open_waits_and_closes_late_session() {
     assert_eq!(h.ctl.state(), ShareState::Stopping);
     // Поки діалог відкритий, новий запуск неможливий.
     h.ctl.open();
-    h.ctl
-        .begin(SourceChoice::Screen, true, StartContext::default());
+    h.ctl.begin(
+        SourceChoice::Screen,
+        true,
+        VideoProfile::Full,
+        StartContext::default(),
+    );
     assert_eq!(h.fake.c.starts.load(Ordering::SeqCst), 1);
     h.fake.release();
     wait_for("Idle", || h.ctl.state() == ShareState::Idle);
@@ -337,8 +426,12 @@ fn lost_source_stops_capture_and_reports_error() {
     assert_eq!(last.error_title, "Джерело зникло");
     // Після помилки можна почати знову, і сесія знову лише одна.
     h.ctl.retry();
-    h.ctl
-        .begin(SourceChoice::Screen, true, StartContext::default());
+    h.ctl.begin(
+        SourceChoice::Screen,
+        true,
+        VideoProfile::Full,
+        StartContext::default(),
+    );
     wait_for("друга сесія", || {
         h.fake.c.live.load(Ordering::SeqCst) == 1
     });
@@ -435,5 +528,343 @@ fn lost_source_and_lost_audio_are_reported_to_students() {
     assert_eq!(
         rec.log(),
         ["go_live(true)", "audio_lost", "source_lost", "stop"]
+    );
+}
+
+// ---- повторні демонстрації в межах одного заняття ----
+
+fn starts(h: &Harness) -> usize {
+    h.fake.c.starts.load(Ordering::SeqCst)
+}
+
+fn live(h: &Harness) -> usize {
+    h.fake.c.live.load(Ordering::SeqCst)
+}
+
+/// Від «Почати демонстрацію» до `Live`; `n` — номер сесії, що має з'явитися.
+fn run_to_live(h: &Harness, n: usize) {
+    assert_eq!(h.ctl.state(), ShareState::Idle);
+    start(h);
+    wait_for("нова сесія", || h.fake.sessions() == n);
+    h.fake.send_frame();
+    wait_for("Preview", || h.ctl.state() == ShareState::Preview);
+    h.ctl.go_live();
+    assert_eq!(h.ctl.state(), ShareState::Live);
+}
+
+fn stop_to_idle(h: &Harness) {
+    h.ctl.stop();
+    wait_for("Idle", || h.ctl.state() == ShareState::Idle);
+    assert_eq!(live(h), 0, "після завершення сесій захоплення немає");
+}
+
+fn assert_never_parallel(h: &Harness) {
+    assert_eq!(h.fake.c.max_live.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        h.fake.c.max_busy.load(Ordering::SeqCst),
+        1,
+        "запуск і жива сесія ніколи не існували одночасно"
+    );
+}
+
+#[test]
+fn three_demonstrations_in_one_lesson_each_open_the_picker() {
+    let rec = Arc::new(Recorder::default());
+    let h = harness_full(Fake::new(Plan::Succeed, false), rec.clone());
+    for n in 1..=3 {
+        run_to_live(&h, n);
+        assert_eq!(starts(&h), n, "кожна демонстрація заново відкриває вибір");
+        assert_eq!(live(&h), 1);
+        stop_to_idle(&h);
+        assert_eq!(h.fake.c.stops.load(Ordering::SeqCst), n);
+        // Канали завершеної сесії закрито: стара сесія нічого не отримує й не шле.
+        wait_for(
+            "канали попередньої сесії закрито",
+            || h.fake.feed_closed(n - 1),
+        );
+    }
+    assert_eq!(
+        rec.log(),
+        [
+            "go_live(true)",
+            "stop",
+            "go_live(true)",
+            "stop",
+            "go_live(true)",
+            "stop"
+        ]
+    );
+    assert_never_parallel(&h);
+}
+
+#[test]
+fn picker_cancel_then_retry_and_then_reopen() {
+    let fake = Fake::with_plans(
+        [
+            Plan::Fail(|| CaptureError::Cancelled),
+            Plan::Succeed,
+            Plan::Fail(|| CaptureError::Cancelled),
+        ],
+        false,
+    );
+    let h = harness_full(fake, Arc::new(NullBroadcast));
+    start(&h);
+    wait_for("Error", || matches!(h.ctl.state(), ShareState::Error(_)));
+    assert_eq!(live(&h), 0);
+    // «Спробувати ще раз» — знову системний вибір.
+    h.ctl.retry();
+    h.ctl.begin(
+        SourceChoice::Screen,
+        true,
+        VideoProfile::Full,
+        StartContext::default(),
+    );
+    wait_for("сесія", || h.fake.sessions() == 1);
+    assert_eq!(starts(&h), 2);
+    h.fake.send_frame();
+    wait_for("Preview", || h.ctl.state() == ShareState::Preview);
+    stop_to_idle(&h);
+    // Скасування після завершеної демонстрації, закриття повідомлення й новий запуск.
+    start(&h);
+    wait_for("Error", || matches!(h.ctl.state(), ShareState::Error(_)));
+    h.ctl.close();
+    assert_eq!(h.ctl.state(), ShareState::Idle);
+    run_to_live(&h, 2);
+    assert_eq!(starts(&h), 4);
+    stop_to_idle(&h);
+    assert_never_parallel(&h);
+}
+
+#[test]
+fn capture_session_creation_error_then_retry() {
+    let fake = Fake::with_plans(
+        [
+            Plan::Fail(|| CaptureError::Backend("PipeWire недоступний".into())),
+            Plan::Fail(|| CaptureError::ServiceUnavailable("портал".into())),
+        ],
+        false,
+    );
+    let h = harness_full(fake, Arc::new(NullBroadcast));
+    for attempt in 1..=2 {
+        start(&h);
+        wait_for("Error", || matches!(h.ctl.state(), ShareState::Error(_)));
+        assert_eq!(starts(&h), attempt);
+        assert_eq!(
+            h.fake.c.busy.load(Ordering::SeqCst),
+            0,
+            "нічого не лишилось"
+        );
+        h.ctl.close();
+    }
+    run_to_live(&h, 1);
+    assert_eq!(starts(&h), 3);
+    stop_to_idle(&h);
+    assert_never_parallel(&h);
+}
+
+#[test]
+fn lost_source_then_new_demonstration() {
+    let rec = Arc::new(Recorder::default());
+    let h = harness_full(Fake::new(Plan::Succeed, false), rec.clone());
+    run_to_live(&h, 1);
+    h.fake.send_status(StatusEvent::Ended {
+        stream: StreamKind::Video,
+        reason: "вікно закрито".into(),
+    });
+    wait_for("Error", || matches!(h.ctl.state(), ShareState::Error(_)));
+    assert_eq!(live(&h), 0);
+    wait_for("канали першої сесії закрито", || h.fake.feed_closed(0));
+    h.ctl.close();
+    run_to_live(&h, 2);
+    assert_eq!(starts(&h), 2);
+    stop_to_idle(&h);
+    assert_eq!(
+        rec.log(),
+        [
+            "go_live(true)",
+            "source_lost",
+            "stop",
+            "go_live(true)",
+            "stop"
+        ]
+    );
+    assert_never_parallel(&h);
+}
+
+#[test]
+fn lost_audio_then_new_demonstration_has_audio_again() {
+    let h = harness(Plan::Succeed, false);
+    run_to_live(&h, 1);
+    h.fake.send_status(StatusEvent::Ended {
+        stream: StreamKind::Audio,
+        reason: "sink зник".into(),
+    });
+    wait_for("звук втрачено", || {
+        h.views
+            .lock()
+            .unwrap()
+            .last()
+            .is_some_and(|v| v.audio_status.contains("втрачено"))
+    });
+    stop_to_idle(&h);
+    h.ctl.open();
+    let offered = h.views.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(
+        offered.audio_on,
+        Some(true),
+        "нова спроба знову пропонує звук"
+    );
+    h.ctl.begin(
+        SourceChoice::Screen,
+        true,
+        VideoProfile::Full,
+        StartContext::default(),
+    );
+    wait_for("друга сесія", || h.fake.sessions() == 2);
+    h.fake.send_frame();
+    wait_for("Preview", || h.ctl.state() == ShareState::Preview);
+    let last = h.views.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(last.audio_status, "Системний звук: увімкнено");
+    stop_to_idle(&h);
+    assert_never_parallel(&h);
+}
+
+#[test]
+fn ending_the_lesson_during_demonstration_frees_everything() {
+    let rec = Arc::new(Recorder::default());
+    let h = harness_full(Fake::new(Plan::Succeed, false), rec.clone());
+    run_to_live(&h, 1);
+    h.ctl.reset();
+    wait_for("Idle", || h.ctl.state() == ShareState::Idle);
+    assert_eq!(live(&h), 0);
+    assert_eq!(rec.log(), ["go_live(true)", "stop"]);
+    // Наступне заняття: демонстрація знову запускається.
+    run_to_live(&h, 2);
+    stop_to_idle(&h);
+    assert_eq!(starts(&h), 2);
+    assert_never_parallel(&h);
+}
+
+#[test]
+fn ending_the_lesson_while_picker_is_open_closes_late_session() {
+    let h = harness(Plan::Succeed, true);
+    start(&h);
+    wait_for("діалог відкрито", || starts(&h) == 1);
+    h.ctl.reset();
+    assert_eq!(h.ctl.state(), ShareState::Stopping);
+    h.fake.release();
+    wait_for("Idle", || h.ctl.state() == ShareState::Idle);
+    assert_eq!(live(&h), 0, "пізню сесію одразу закрито");
+    // Після цього демонстрацію можна почати знову.
+    run_to_live(&h, 2);
+    stop_to_idle(&h);
+    assert_eq!(starts(&h), 2);
+    assert_never_parallel(&h);
+}
+
+#[test]
+fn closing_app_during_demonstration_stops_capture_synchronously() {
+    let h = harness(Plan::Succeed, false);
+    run_to_live(&h, 1);
+    h.ctl.shutdown();
+    assert_eq!(live(&h), 0, "сесію закрито до виходу з shutdown");
+    assert_eq!(h.ctl.state(), ShareState::Idle);
+    assert!(h.fake.feed_closed(0));
+}
+
+#[test]
+fn closing_app_while_picker_is_open_does_not_block_and_frees_late_session() {
+    let h = harness(Plan::Succeed, true);
+    start(&h);
+    wait_for("діалог відкрито", || starts(&h) == 1);
+    let t = std::time::Instant::now();
+    h.ctl.shutdown();
+    assert!(
+        t.elapsed() < Duration::from_millis(500),
+        "закриття не чекає діалогу"
+    );
+    assert_eq!(h.ctl.state(), ShareState::Stopping);
+    // Діалог повернувся вже після закриття вікна: сесію не можна залишити.
+    h.fake.release();
+    wait_for("пізню сесію закрито", || {
+        h.fake.c.busy.load(Ordering::SeqCst) == 0
+    });
+    assert_eq!(starts(&h), 1);
+    assert_never_parallel(&h);
+}
+
+/// Хаотичні натискання з кількох потоків: сесія захоплення завжди одна.
+#[test]
+fn concurrent_clicks_never_create_two_capture_sessions() {
+    let h = harness(Plan::Succeed, false);
+    std::thread::scope(|s| {
+        for t in 0..4usize {
+            let (ctl, fake) = (&h.ctl, &h.fake);
+            s.spawn(move || {
+                for i in 0..150usize {
+                    match (i * 7 + t * 3) % 6 {
+                        0 => ctl.open(),
+                        1 | 2 => ctl.begin(
+                            SourceChoice::Screen,
+                            true,
+                            VideoProfile::Full,
+                            StartContext::default(),
+                        ),
+                        3 => {
+                            if fake.sessions() > 0 {
+                                fake.send_frame();
+                            }
+                            ctl.go_live();
+                        }
+                        4 => ctl.stop(),
+                        _ => ctl.close(),
+                    }
+                    if i % 10 == 0 {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+            });
+        }
+    });
+    // Довести до кінця те, що лишилося.
+    wait_for("спокій", || {
+        !matches!(h.ctl.state(), ShareState::Stopping | ShareState::Preparing) || {
+            h.ctl.stop();
+            false
+        }
+    });
+    h.ctl.stop();
+    h.ctl.close();
+    wait_for("Idle", || {
+        h.ctl.close();
+        h.ctl.state() == ShareState::Idle
+    });
+    assert!(starts(&h) > 1, "тест справді запускав демонстрації");
+    assert_eq!(live(&h), 0);
+    assert_eq!(h.fake.c.max_live.load(Ordering::SeqCst), 1);
+    assert_eq!(h.fake.c.max_busy.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn economy_profile_reaches_broadcast_and_next_demo_uses_its_own_choice() {
+    let rec = Arc::new(Recorder::default());
+    let h = harness_full(Fake::new(Plan::Succeed, false), rec.clone());
+    h.ctl.open();
+    h.ctl.begin(
+        SourceChoice::Screen,
+        true,
+        VideoProfile::Economy,
+        StartContext::default(),
+    );
+    wait_for("сесія", || h.fake.sessions() == 1);
+    h.fake.send_frame();
+    wait_for("Preview", || h.ctl.state() == ShareState::Preview);
+    h.ctl.go_live();
+    stop_to_idle(&h);
+    run_to_live(&h, 2); // стандартний профіль
+    stop_to_idle(&h);
+    assert_eq!(
+        rec.log(),
+        ["go_live(true, 720p)", "stop", "go_live(true)", "stop"]
     );
 }

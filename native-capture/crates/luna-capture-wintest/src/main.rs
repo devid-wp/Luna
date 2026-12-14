@@ -1,27 +1,27 @@
-//! Тестовый источник для проверки захвата на Windows (на других ОС — заглушка).
+//! Тестове джерело для перевірки захоплення на Windows (на інших ОС — заглушка).
 //!
-//! Раз в секунду на 100 мс меняет цвет окна 320×200 в левом верхнем углу
-//! (поверх всех окон) и играет тон 1 кГц (амплитуда 0,15, 100 мс) через WASAPI.
-//! В журнал JSONL пишет моменты в домене QPC (наносекунды) — те же, что в
+//! Щосекунди на 100 мс змінює колір вікна 320×200 у лівому верхньому куті
+//! (поверх усіх вікон) і грає тон 1 кГц (амплітуда 0,15, 100 мс) через WASAPI.
+//! У журнал JSONL пише моменти в домені QPC (наносекунди) — ті самі, що й у
 //! `ClockDomain::WindowsQpc`.
 //!
-//! ВАЖНО: это ПРОГРАММНЫЕ эталонные времена, а не физическое измерение.
-//! * Видео: `commit_ns` — перед отрисовкой, `flush_ns` — после `DwmFlush`
-//!   (композитор обработал кадр; до фотонов на панели остаётся ещё задержка
-//!   вывода дисплея, она здесь НЕ измеряется).
-//! * Звук: `write_ns` — момент записи в буфер; `padding_frames` — сколько уже
-//!   стоит в очереди; `stream_latency_ns` — `GetStreamLatency`. Оценка
-//!   излучения = `write_ns + padding/rate + stream_latency`; задержки самого
-//!   устройства (Bluetooth, USB, ЦАП) она может не включать.
+//! ВАЖЛИВО: це ПРОГРАМНІ еталонні часи, а не фізичне вимірювання.
+//! * Відео: `commit_ns` — перед малюванням, `flush_ns` — після `DwmFlush`
+//!   (композитор обробив кадр; до фотонів на панелі лишається ще затримка
+//!   виведення дисплея, її тут НЕ вимірюють).
+//! * Звук: `write_ns` — момент запису в буфер; `padding_frames` — скільки вже
+//!   стоїть у черзі; `stream_latency_ns` — `GetStreamLatency`. Оцінка
+//!   відтворення = `write_ns + padding/rate + stream_latency`; затримок самого
+//!   пристрою (Bluetooth, USB, ЦАП) вона може не враховувати.
 //!
-//! Режим `--coincident`: вспышка и тон стартуют в один логический момент —
-//! для физического измерения (см. docs/WINDOWS_PLAN.md, раздел 6).
+//! Режим `--coincident`: спалах і тон стартують в один логічний момент —
+//! для фізичного вимірювання (див. docs/WINDOWS_PLAN.md, розділ 6).
 //!
-//! Использование: `luna-capture-wintest OUT.jsonl [секунд] [--coincident]`
+//! Використання: `luna-capture-wintest OUT.jsonl [секунд] [--coincident]`
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("luna-capture-wintest работает только на Windows");
+    eprintln!("luna-capture-wintest працює лише на Windows");
     std::process::exit(2);
 }
 
@@ -72,12 +72,12 @@ mod imp {
         static F: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
         let f = *F.get_or_init(|| {
             let mut f = 0i64;
-            // SAFETY: валидный указатель.
+            // SAFETY: коректний вказівник.
             let _ = unsafe { QueryPerformanceFrequency(&mut f) };
             f.max(1)
         });
         let mut c = 0i64;
-        // SAFETY: валидный указатель.
+        // SAFETY: коректний вказівник.
         let _ = unsafe { QueryPerformanceCounter(&mut c) };
         (c as i128 * 1_000_000_000 / f as i128) as i64
     }
@@ -91,14 +91,14 @@ mod imp {
     }
 
     unsafe extern "system" fn wndproc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-        // SAFETY: стандартная обработка по умолчанию.
+        // SAFETY: стандартна типова обробка.
         unsafe { DefWindowProcW(h, m, w, l) }
     }
 
     pub fn main() {
         let mut args = std::env::args().skip(1);
         let out = args.next().unwrap_or_else(|| {
-            eprintln!("использование: luna-capture-wintest OUT.jsonl [секунд] [--coincident]");
+            eprintln!("використання: luna-capture-wintest OUT.jsonl [секунд] [--coincident]");
             std::process::exit(2);
         });
         let mut secs = 12u64;
@@ -116,19 +116,19 @@ mod imp {
         log(
             &log_w,
             format!(
-                r#"{{"t":"info","clock":"qpc","coincident":{coincident},"note":"программные эталонные времена, не физические"}}"#
+                r#"{{"t":"info","clock":"qpc","coincident":{coincident},"note":"програмні еталонні часи, не фізичні"}}"#
             ),
         );
         let stop = Arc::new(AtomicBool::new(false));
-        // Тон: смещение 0,5 с относительно вспышки, либо совпадает (физический режим).
+        // Тон: зсув 0,5 с відносно спалаху або збігається з ним (фізичний режим).
         let phase = if coincident { 0 } else { PERIOD_NS / 2 };
-        let t0 = qpc_ns() + 1_500_000_000; // даём окну и аудио подняться
+        let t0 = qpc_ns() + 1_500_000_000; // даємо вікну й аудіо запуститися
         let audio = {
             let (l, s) = (Arc::clone(&log_w), Arc::clone(&stop));
             thread::spawn(move || audio_thread(l, s, t0, phase))
         };
 
-        // SAFETY: Win32 GUI в главном потоке; все дескрипторы живут до выхода.
+        // SAFETY: Win32 GUI в головному потоці; усі дескриптори живуть до виходу.
         unsafe {
             let hinst = GetModuleHandleW(None).expect("module");
             let dark: HBRUSH = HBRUSH(GetStockObject(BLACK_BRUSH).0);
@@ -216,7 +216,7 @@ mod imp {
     }
 
     fn audio_thread(l: Log, stop: Arc<AtomicBool>, t0: i64, phase: i64) {
-        // SAFETY: COM/WASAPI в собственном потоке; все указатели — локальные.
+        // SAFETY: COM/WASAPI у власному потоці; усі вказівники — локальні.
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let en: IMMDeviceEnumerator =
@@ -231,8 +231,8 @@ mod imp {
                 (f.nSamplesPerSec, f.nChannels as usize, f.wBitsPerSample)
             };
             if bits != 32 {
-                // Микс почти всегда float32; иное — не поддержано тестовым источником.
-                eprintln!("формат микширования {bits} бит не поддержан тестовым источником");
+                // Мікс майже завжди float32; інше тестове джерело не підтримує.
+                eprintln!("формат мікшування {bits} біт тестове джерело не підтримує");
                 CoTaskMemFree(Some(wf as *const _));
                 return;
             }
@@ -275,7 +275,7 @@ mod imp {
                 let buf = std::slice::from_raw_parts_mut(p as *mut f32, free as usize * ch);
                 let write_ns = qpc_ns();
                 for i in 0..free as usize {
-                    // Момент выхода кадра из очереди по модели «очередь + задержка потока».
+                    // Момент виходу кадру з черги за моделлю «черга + затримка потоку».
                     let emit = write_ns
                         + (pad as i64 + i as i64) * 1_000_000_000 / rate as i64
                         + latency_ns.max(0);

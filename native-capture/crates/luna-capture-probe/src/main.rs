@@ -1,8 +1,8 @@
-//! Пробник нативного захвата: запускает backend, печатает статистику
-//! временных меток и (по желанию) пишет события в JSONL для анализа.
+//! Пробник нативного захоплення: запускає backend, друкує статистику
+//! часових міток і (за бажанням) пише події в JSONL для аналізу.
 //!
-//! Содержимое экрана не сохраняется: по кадрам считается только доля
-//! изменившихся точек сетки 64×64 — этого хватает для проверки синхронизации.
+//! Вміст екрана не зберігається: за кадрами рахується лише частка
+//! змінених точок сітки 64×64 — цього досить для перевірки синхронізації.
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -19,10 +19,10 @@ use luna_capture_linux::{LinuxBackend, clock_now_ns};
 #[cfg(windows)]
 use luna_capture_windows::{WindowsBackend, WindowsOptions, WindowsTarget, clock_now_ns};
 
-/// Окно-владелец для системного диалога выбора (только Windows): `--picker`.
+/// Вікно-власник для системного діалогу вибору (лише Windows): `--picker`.
 #[cfg(windows)]
 fn console_hwnd() -> isize {
-    // SAFETY: вызов без аргументов; у процесса без консоли вернёт нулевой HWND.
+    // SAFETY: виклик без аргументів; у процесу без консолі поверне нульовий HWND.
     unsafe { windows::Win32::System::Console::GetConsoleWindow() }.0 as isize
 }
 
@@ -120,17 +120,17 @@ fn parse_args() -> Result<Args, String> {
             "-h" | "--help" => {
                 return Err("luna-capture-probe [--video] [--audio] [--seconds N] [--jsonl PATH] [--tone-hz F] [--monitors-only|--windows-only]".into());
             }
-            other => return Err(format!("неизвестный аргумент {other}")),
+            other => return Err(format!("невідомий аргумент {other}")),
         }
     }
     if !a.video && !a.audio {
-        return Err("нужен --video и/или --audio".into());
+        return Err("потрібен --video та/або --audio".into());
     }
     Ok(a)
 }
 
-/// Амплитуда компоненты `freq` в канале 0 чанка (Goertzel). Сами сэмплы
-/// никуда не пишутся — в лог уходит только это число.
+/// Амплітуда складової `freq` у каналі 0 чанка (Goertzel). Самі семпли
+/// нікуди не записуються — у журнал іде лише це число.
 fn tone_amplitude(samples: &[f32], channels: usize, rate: u32, freq: f64) -> f64 {
     let n = samples.len() / channels.max(1);
     if n == 0 {
@@ -189,31 +189,31 @@ fn main() {
     );
     if args.video {
         println!(
-            "→ источник выбирается по режиму платформы (Linux: диалог портала; Windows: см. --primary/--picker/--hwnd)"
+            "→ джерело обирається за режимом платформи (Linux: діалог порталу; Windows: див. --primary/--picker/--hwnd)"
         );
     }
     let mut session = match backend.start(request) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("ОШИБКА старта: {e}");
+            eprintln!("ПОМИЛКА запуску: {e}");
             std::process::exit(1);
         }
     };
-    println!("часы: {:?}", session.info().clock);
+    println!("годинник: {:?}", session.info().clock);
     if let Some(v) = &session.info().video {
-        println!("видео: {:?} {:?}", v.kind, v.size);
+        println!("відео: {:?} {:?}", v.kind, v.size);
     }
     if let Some(a) = &session.info().audio {
         println!(
-            "звук: узел «{}» ({}) {} Гц, {} кан.",
+            "звук: вузол «{}» ({}) {} Гц, {} кан.",
             a.node_name, a.description, a.sample_rate, a.channels
         );
         match a.output_latency_ns {
             Some(l) => println!(
-                "задержка вывода устройства (добавлена к pts звука): {:.1} мс",
+                "затримка виведення пристрою (додана до pts звуку): {:.1} мс",
                 l as f64 / 1e6
             ),
-            None => println!("задержка вывода устройства: неизвестна, компенсации нет"),
+            None => println!("затримка виведення пристрою: невідома, компенсації немає"),
         }
     }
 
@@ -243,7 +243,7 @@ fn main() {
                 lat_sum += lat;
                 size = (f.width, f.height);
                 let FrameData::Cpu(px) = &f.data else { continue };
-                // сетка 64×64: только числа, не содержимое
+                // сітка 64×64: лише числа, не вміст
                 let (w, h, stride) = (f.width as usize, f.height as usize, f.stride as usize);
                 let mut sample = Vec::with_capacity(64 * 64 * 4);
                 for gy in 0..64 {
@@ -265,13 +265,13 @@ fn main() {
                 ));
             }
             let s = mon.stats();
-            println!("\n== ВИДЕО {}×{} ==", size.0, size.1);
-            println!("кадров: {}  (native {native} / derived {derived} / arrival {arrival_q})", s.count);
+            println!("\n== ВІДЕО {}×{} ==", size.0, size.1);
+            println!("кадрів: {}  (native {native} / derived {derived} / arrival {arrival_q})", s.count);
             if s.count > 0 {
                 let fps = if s.mean_dt_ms > 0.0 { 1000.0 / s.mean_dt_ms } else { 0.0 };
-                println!("интервал: средн {:.2} мс (~{fps:.1} к/с), мин {:.2}, макс {:.2}, джиттер {:.2} мс", s.mean_dt_ms, s.min_dt_ms, s.max_dt_ms, s.jitter_ms);
-                println!("немонотонных меток: {}", s.non_monotonic);
-                println!("задержка pts→приём: мин {:.2} мс, средн {:.2} мс, макс {:.2} мс", lat_min as f64 / 1e6, lat_sum as f64 / s.count as f64 / 1e6, lat_max as f64 / 1e6);
+                println!("інтервал: середн. {:.2} мс (~{fps:.1} к/с), мін {:.2}, макс {:.2}, джитер {:.2} мс", s.mean_dt_ms, s.min_dt_ms, s.max_dt_ms, s.jitter_ms);
+                println!("немонотонних міток: {}", s.non_monotonic);
+                println!("затримка pts→приймання: мін {:.2} мс, середн. {:.2} мс, макс {:.2} мс", lat_min as f64 / 1e6, lat_sum as f64 / s.count as f64 / 1e6, lat_max as f64 / 1e6);
             }
         }));
     }
@@ -295,7 +295,7 @@ fn main() {
                     TimestampQuality::Arrival => arrival_q += 1,
                 }
                 disc += c.discontinuity as u64;
-                // задержка до конца чанка: arrival − (pts + длительность)
+                // затримка до кінця чанка: arrival − (pts + тривалість)
                 let lat = arrival - (c.pts.pts_ns + c.duration_ns());
                 lat_min = lat_min.min(lat);
                 lat_max = lat_max.max(lat);
@@ -312,13 +312,13 @@ fn main() {
             }
             let s = mon.stats();
             println!("\n== ЗВУК {rate} Гц ==");
-            println!("чанков: {}  (native {native} / derived {derived} / arrival {arrival_q}), разрывов: {disc}", s.count);
+            println!("чанків: {}  (native {native} / derived {derived} / arrival {arrival_q}), розривів: {disc}", s.count);
             if s.count > 0 {
-                println!("интервал: средн {:.2} мс, мин {:.2}, макс {:.2}, джиттер {:.3} мс", s.mean_dt_ms, s.min_dt_ms, s.max_dt_ms, s.jitter_ms);
-                println!("немонотонных меток: {}", s.non_monotonic);
-                println!("дрейф pts относительно числа сэмплов: {:+.3} мс", s.drift_ms.unwrap_or(0.0));
-                println!("приём − (pts+длит.) (<0 — момент излучения в будущем): мин {:.2} мс, средн {:.2} мс, макс {:.2} мс", lat_min as f64 / 1e6, lat_sum as f64 / s.count as f64 / 1e6, lat_max as f64 / 1e6);
-                println!("пиковый уровень за сессию: {peak_all:.4}");
+                println!("інтервал: середн. {:.2} мс, мін {:.2}, макс {:.2}, джитер {:.3} мс", s.mean_dt_ms, s.min_dt_ms, s.max_dt_ms, s.jitter_ms);
+                println!("немонотонних міток: {}", s.non_monotonic);
+                println!("дрейф pts відносно кількості семплів: {:+.3} мс", s.drift_ms.unwrap_or(0.0));
+                println!("приймання − (pts+трив.) (<0 — момент відтворення в майбутньому): мін {:.2} мс, середн. {:.2} мс, макс {:.2} мс", lat_min as f64 / 1e6, lat_sum as f64 / s.count as f64 / 1e6, lat_max as f64 / 1e6);
+                println!("піковий рівень за сесію: {peak_all:.4}");
             }
         }));
     }
@@ -327,10 +327,10 @@ fn main() {
         if let Ok(ev) = session.status().recv_timeout(Duration::from_millis(100)) {
             match ev {
                 StatusEvent::Dropped { stream, count } => {
-                    println!("! {stream:?}: сброшено {count}")
+                    println!("! {stream:?}: скинуто {count}")
                 }
                 StatusEvent::Ended { stream, reason } => {
-                    println!("! {stream:?} завершён: {reason}");
+                    println!("! {stream:?} завершено: {reason}");
                 }
                 _ => {}
             }

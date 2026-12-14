@@ -1,33 +1,33 @@
-/// Наносекунды в часовом домене сессии ([`ClockDomain`]).
+/// Наносекунди в часовому домені сесії ([`ClockDomain`]).
 pub type Nanos = i64;
 
-/// Часы, в которых выражены все `pts` одной сессии.
+/// Годинник, у якому виражено всі `pts` однієї сесії.
 ///
-/// Видео и звук **обязаны** использовать один домен, иначе синхронизация
-/// невозможна. Backend сам приводит нативные часы ОС к этому домену.
+/// Відео й звук **зобов'язані** використовувати один домен, інакше синхронізація
+/// неможлива. Backend сам приводить нативний годинник ОС до цього домену.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ClockDomain {
-    /// Linux: `CLOCK_MONOTONIC` (тот же домен, что у PipeWire `pw_stream_get_nsec`).
+    /// Linux: `CLOCK_MONOTONIC` (той самий домен, що й у PipeWire `pw_stream_get_nsec`).
     LinuxMonotonic,
-    /// Windows: `QueryPerformanceCounter`, пересчитанный в наносекунды.
+    /// Windows: `QueryPerformanceCounter`, перерахований у наносекунди.
     WindowsQpc,
-    /// macOS: `mach_absolute_time`, пересчитанный в наносекунды.
+    /// macOS: `mach_absolute_time`, перерахований у наносекунди.
     MacMach,
 }
 
-/// Откуда взята метка времени. Чем выше качество, тем точнее синхронизация.
+/// Звідки взято часову мітку. Що вища якість, то точніша синхронізація.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TimestampQuality {
-    /// Момент поступления в callback — запасной вариант, включает задержки очереди.
+    /// Момент надходження в callback — запасний варіант, містить затримки черги.
     Arrival,
-    /// Вычислено из часов потока с компенсацией задержки (напр. `pw_time.delay`).
+    /// Обчислено з годинника потоку з компенсацією затримки (напр. `pw_time.delay`).
     Derived,
-    /// Выдано самой ОС / композитором вместе с буфером (напр. `SPA_META_Header.pts`).
+    /// Видано самою ОС / композитором разом із буфером (напр. `SPA_META_Header.pts`).
     Native,
 }
 
-/// Метка времени захвата первого сэмпла / кадра.
+/// Часова мітка захоплення першого семпла / кадру.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timestamp {
     pub pts_ns: Nanos,

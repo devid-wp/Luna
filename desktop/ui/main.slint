@@ -1,4 +1,4 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, ComboBox } from "std-widgets.slint";
 
 component Button inherits Rectangle {
     in property <string> text;
@@ -250,6 +250,20 @@ export component MainWindow inherits Window {
     in property <image> qr;
     in-out property <bool> copied;
     in-out property <bool> qr-large;
+    // Великим показується QR мережі (а не адреси заняття).
+    in-out property <bool> qr-large-wifi;
+    in property <bool> has-address: true;
+
+    // Власна мережа заняття. Стан підготовки: "" | "working" | "confirm" | "error".
+    in-out property <string> net-stage;
+    in property <string> net-title;
+    in property <string> net-text;
+    in property <bool> net-admin-hint;
+    in property <bool> hotspot;
+    in property <string> net-ssid;
+    in property <string> net-password;
+    in property <image> wifi-qr;
+    in-out property <bool> net-show-password;
 
     // Демонстрація екрана. Стан визначає контролер; тут лише відображення.
     in property <ShareStage> share-stage: ShareStage.idle;
@@ -267,11 +281,25 @@ export component MainWindow inherits Window {
     in property <image> share-preview;
     in-out property <string> share-source-kind: "screen";
     in-out property <bool> share-audio-on;
+    in-out property <bool> share-economy: false;
 
+    in-out property <string> network-status;
+    in property <string> network-error;
+    in-out property <bool> diagnostics;
+    callback check-connection();
+    in property <string> net-clients;
+    in property <string> ap-description;
+    in property <[string]> interfaces;
+    in-out property <int> selected-interface: 0;
+    callback refresh-interfaces();
+    callback cancel-start();
     callback create-session();
+    callback create-network();
+    callback create-network-confirmed();
     callback end-session();
+    callback reset-share();
     callback share-open();
-    callback share-begin(string, bool);
+    callback share-begin(string, bool, bool);
     callback share-go-live();
     callback share-stop();
     callback share-pause();
@@ -297,6 +325,10 @@ export component MainWindow inherits Window {
                 font-size: 18px;
                 font-weight: 600;
             }
+            if root.active: Button {
+                text: root.network-error != "" ? "Мережа ⚠" : "Мережа";
+                clicked => { root.diagnostics = !root.diagnostics; }
+            }
             if root.active: Text {
                 text: "Заняття " + root.session-code;
                 color: #6f6a60;
@@ -310,6 +342,25 @@ export component MainWindow inherits Window {
         Rectangle { height: 1px; background: #dcd7cb; }
         Rectangle { height: 28px; }
 
+        if root.active && root.diagnostics: VerticalLayout {
+            spacing: 4px;
+            Muted { text: root.hotspot ? (root.has-address ? "Точка доступу активна · " : "Перевірте точку доступу · ") + root.net-ssid : "Наявна мережа · точку Luna вимкнено"; }
+            Muted { text: root.ap-description; }
+            if root.net-clients != "": Muted { text: root.net-clients; }
+            Muted { text: root.network-status; }
+            Muted { text: "WebSocket · " + (root.count > 0 ? "учнів онлайн " + root.count : "немає учнів") + " · WebRTC · " + (root.share-stage == ShareStage.idle ? "очікування" : "підключено " + root.share-viewers); }
+            if root.network-error != "": Text {
+                text: "Остання помилка — " + root.network-error;
+                color: #a8412f;
+                wrap: word-wrap;
+                font-size: 13px;
+            }
+            Muted { text: "Локальна перевірка. Якщо телефон не відкриває сторінку, перевірте Wi-Fi, ізоляцію клієнтів і брандмауер."; }
+            Button {
+                text: "Перевірити підключення";
+                clicked => { root.network-status = "Перевіряємо…"; root.check-connection(); }
+            }
+        }
         if !root.active: VerticalLayout {
             spacing: 12px;
             alignment: start;
@@ -322,16 +373,88 @@ export component MainWindow inherits Window {
                 wrap: word-wrap;
             }
             Text {
-                text: "Створіть заняття, і учні зможуть підключитися зі своїх телефонів чи комп’ютерів у цій самій мережі. Інтернет не потрібен.";
+                text: "Luna створить власну Wi-Fi мережу, і учні підключаться до неї з телефонів за QR-кодом. Інтернет і роутер не потрібні.";
                 color: #6f6a60;
                 font-size: 15px;
                 wrap: word-wrap;
             }
             Rectangle { height: 12px; }
-            Button {
-                text: root.busy ? "Запуск…" : "Створити заняття";
+            if root.net-stage != "confirm": Button {
+                text: root.busy && root.net-stage == "working" ? root.net-title : root.busy ? "Запуск…" : root.net-stage == "error" ? "Повторити створення мережі" : "Створити мережу";
+                enabled: !root.busy;
+                clicked => { root.create-network(); }
+            }
+            if root.busy && root.net-stage == "working": Button {
+                text: "Скасувати запуск";
+                primary: false;
+                clicked => { root.cancel-start(); }
+            }
+            if root.net-stage != "confirm" && !root.busy: HorizontalLayout {
+                spacing: 6px;
+                ComboBox {
+                    model: root.interfaces;
+                    current-index <=> root.selected-interface;
+                    horizontal-stretch: 1;
+                }
+                Button {
+                    width: 92px;
+                    text: "Оновити";
+                    primary: false;
+                    clicked => { root.refresh-interfaces(); }
+                }
+            }
+            if root.net-stage != "confirm": Button {
+                text: "Заняття в поточній мережі";
+                primary: false;
                 enabled: !root.busy;
                 clicked => { root.create-session(); }
+            }
+            if root.net-stage != "confirm": Muted {
+                text: "Якщо комп’ютер і телефони учнів уже в одній Wi-Fi мережі (шкільний роутер), можна не створювати окрему.";
+            }
+            if root.net-stage == "confirm": Rectangle {
+                background: #ffffff;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: #dcd7cb;
+                height: confirm.preferred-height + 28px;
+                confirm := VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+                    Text {
+                        text: "Створити мережу «Luna-Classroom»?";
+                        color: #23211d;
+                        font-size: 16px;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                    Muted { text: root.net-text; }
+                    if root.net-admin-hint: Muted { text: "Система може попросити пароль адміністратора."; }
+                    Button {
+                        height: 40px;
+                        text: "Продовжити";
+                        clicked => { root.create-network-confirmed(); }
+                    }
+                    Button {
+                        height: 40px;
+                        text: "Скасувати";
+                        primary: false;
+                        clicked => { root.net-stage = ""; }
+                    }
+                }
+            }
+            if root.net-stage == "error": Text {
+                text: root.net-title;
+                color: #a8412f;
+                font-size: 15px;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+            if root.net-stage == "error": Text {
+                text: root.net-text;
+                color: #a8412f;
+                font-size: 14px;
+                wrap: word-wrap;
             }
             if root.error-text != "": Text {
                 text: root.error-text;
@@ -344,8 +467,69 @@ export component MainWindow inherits Window {
         if root.active && root.share-stage == ShareStage.idle: VerticalLayout {
             spacing: 6px;
 
+            if root.hotspot && root.has-address: Rectangle {
+                background: #ffffff;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: #dcd7cb;
+                height: net-card.preferred-height + 24px;
+                net-card := VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    StatusLine { text: "Мережу створено · Учні можуть підключатися"; }
+                    HorizontalLayout {
+                        spacing: 14px;
+                        alignment: start;
+                        Rectangle {
+                            width: 104px;
+                            height: 104px;
+                            background: #ffffff;
+                            border-radius: 6px;
+                            Image {
+                                source: root.wifi-qr;
+                                image-rendering: pixelated;
+                                width: parent.width - 6px;
+                                height: parent.height - 6px;
+                            }
+                            TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => {
+                                    root.qr-large-wifi = true;
+                                    root.qr-large = true;
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 6px;
+                            Muted { text: "Крок 1. Учні наводять камеру на цей QR-код і підключаються до Wi-Fi."; }
+                            Fact { label: "Мережа"; value: root.net-ssid; }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Fact {
+                                    label: "Пароль";
+                                    value: root.net-show-password ? root.net-password : "••••-••••-••••";
+                                }
+                                Text {
+                                    text: root.net-show-password ? "Сховати" : "Показати";
+                                    color: #3d5a80;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    vertical-alignment: bottom;
+                                    TouchArea {
+                                        mouse-cursor: MouseCursor.pointer;
+                                        clicked => { root.net-show-password = !root.net-show-password; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if root.hotspot && root.has-address: Rectangle { height: 8px; }
+
             Text {
-                text: "Адреса для учнів";
+                text: root.hotspot ? "Крок 2. Адреса заняття" : "Адреса для учнів";
                 color: #6f6a60;
                 font-size: 13px;
             }
@@ -400,7 +584,7 @@ export component MainWindow inherits Window {
                 triggered => { root.copied = false; }
             }
             Text {
-                text: "Учні відкривають цю адресу в браузері. Пристрої мають бути в одній Wi-Fi мережі з цим комп’ютером.";
+                text: !root.has-address ? "Підключіть комп’ютер до Wi-Fi або створіть власну мережу заняття." : root.hotspot ? "Після підключення до Wi-Fi учні відкривають цю адресу або сканують QR-код нижче." : "Учні відкривають цю адресу в браузері. Пристрої мають бути в одній Wi-Fi мережі з цим комп’ютером.";
                 color: #6f6a60;
                 font-size: 13px;
                 wrap: word-wrap;
@@ -425,7 +609,10 @@ export component MainWindow inherits Window {
                     }
                     TouchArea {
                         mouse-cursor: MouseCursor.pointer;
-                        clicked => { root.qr-large = true; }
+                        clicked => {
+                            root.qr-large-wifi = false;
+                            root.qr-large = true;
+                        }
                     }
                 }
                 VerticalLayout {
@@ -464,7 +651,10 @@ export component MainWindow inherits Window {
                         }
                         zoom := TouchArea {
                             mouse-cursor: MouseCursor.pointer;
-                            clicked => { root.qr-large = true; }
+                            clicked => {
+                                root.qr-large-wifi = false;
+                                root.qr-large = true;
+                            }
                         }
                     }
                 }
@@ -630,6 +820,15 @@ export component MainWindow inherits Window {
                         ? "Учні почують звук усього комп’ютера (не мікрофон), навіть якщо показуєте одне вікно."
                         : "Учні побачать зображення без звуку.";
                 }
+                Toggle {
+                    label: "Економний режим (720p)";
+                    checked <=> root.share-economy;
+                }
+                Muted {
+                    text: root.share-economy
+                        ? "Менша чіткість, зате плавно навіть на слабкому Wi-Fi чи для багатьох учнів."
+                        : "Повна чіткість 1080p. Якщо в учнів зображення смикається — увімкніть економний режим.";
+                }
                 Rectangle { height: 4px; }
                 Rectangle {
                     background: #ebe7db;
@@ -649,7 +848,7 @@ export component MainWindow inherits Window {
                 Rectangle { vertical-stretch: 1; }
                 Button {
                     text: "Обрати джерело";
-                    clicked => { root.share-begin(root.share-source-kind, root.share-audio-on); }
+                    clicked => { root.share-begin(root.share-source-kind, root.share-audio-on, root.share-economy); }
                 }
                 Button {
                     text: "Скасувати";
@@ -794,7 +993,7 @@ export component MainWindow inherits Window {
         height: root.height;
         background: #000000b0;
         accessible-role: groupbox;
-        accessible-label: "QR-код заняття";
+        accessible-label: root.qr-large-wifi ? "QR-код мережі Wi-Fi" : "QR-код заняття";
 
         TouchArea { clicked => { root.qr-large = false; } }
 
@@ -814,13 +1013,13 @@ export component MainWindow inherits Window {
                 padding: 20px;
                 spacing: 8px;
                 Image {
-                    source: root.qr;
+                    source: root.qr-large-wifi ? root.wifi-qr : root.qr;
                     image-rendering: pixelated;
                     width: parent.width - 40px;
                     height: self.width;
                 }
                 Text {
-                    text: root.url;
+                    text: root.qr-large-wifi ? "Wi-Fi «" + root.net-ssid + "»" : root.url;
                     color: #23211d;
                     font-size: 15px;
                     font-weight: 600;

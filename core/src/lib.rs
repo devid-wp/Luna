@@ -7,8 +7,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+pub mod access;
 pub mod device;
 
+pub use access::AccessToken;
 pub use device::DeviceInfo;
 pub use luna_protocol::{
     Browser, ClientHints, DeviceType, OperatingSystem, ParticipantId, ShareState,
@@ -67,6 +69,9 @@ pub trait MediaGateway: Send + Sync + std::fmt::Debug {
 
     /// Закриває медіа-з'єднання учасника й звільняє ресурси.
     fn close(&self, participant: ParticipantId);
+
+    /// Звіт браузера учасника про якість перегляду (лише для діагностики).
+    fn viewer_stats(&self, _participant: ParticipantId, _stats: luna_protocol::ViewerStats) {}
 }
 
 /// Подія, що відбулась із заняттям.
@@ -99,6 +104,8 @@ struct State {
     ended: bool,
     share: ShareStatus,
     gateway: Option<Arc<dyn MediaGateway>>,
+    /// Токен доступу учнів; `None` після завершення заняття (значення стерто).
+    token: Option<AccessToken>,
 }
 
 #[derive(Debug)]
@@ -106,6 +113,7 @@ struct Inner {
     id: SessionId,
     state: Mutex<State>,
     events: broadcast::Sender<SessionEvent>,
+    network_error: tokio::sync::watch::Sender<Option<&'static str>>,
 }
 
 /// Активне заняття. Дешево клонується; усі клони посилаються на той самий стан.
@@ -121,19 +129,39 @@ impl Default for Session {
 }
 
 impl Session {
+    /// Нове заняття з власним випадковим токеном доступу учнів.
+    ///
+    /// # Panics
+    /// Якщо системний генератор випадкових чисел недоступний (без нього заняття
+    /// не можна захистити, тож працювати далі не можна).
     pub fn new() -> Self {
+        let token =
+            AccessToken::generate().expect("системний генератор випадкових чисел недоступний");
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         Self {
             inner: Arc::new(Inner {
                 id: SessionId::new(),
-                state: Mutex::new(State::default()),
+                state: Mutex::new(State {
+                    token: Some(token),
+                    ..State::default()
+                }),
                 events,
+                network_error: tokio::sync::watch::channel(None).0,
             }),
         }
     }
 
     pub fn id(&self) -> SessionId {
         self.inner.id
+    }
+
+    /// Діагностика вчителя без передавання технічних подробиць учням.
+    pub fn report_network_error(&self, message: &'static str) {
+        self.inner.network_error.send_replace(Some(message));
+    }
+
+    pub fn network_errors(&self) -> tokio::sync::watch::Receiver<Option<&'static str>> {
+        self.inner.network_error.subscribe()
     }
 
     /// Підписка на події заняття.
@@ -152,6 +180,19 @@ impl Session {
 
     pub fn is_ended(&self) -> bool {
         self.state().ended
+    }
+
+    /// Токен для посилання учня (QR). `None` — заняття завершено. Не журналюйте.
+    pub fn access_token(&self) -> Option<AccessToken> {
+        self.state().token.clone()
+    }
+
+    /// Чи дійсний токен учня: лише токен цього заняття й лише до його завершення.
+    pub fn verify_token(&self, candidate: &str) -> bool {
+        self.state()
+            .token
+            .as_ref()
+            .is_some_and(|t| t.matches(candidate))
     }
 
     /// Поточний стан демонстрації екрана.
@@ -227,6 +268,8 @@ impl Session {
             return;
         }
         state.ended = true;
+        // Токен стає недійсним, його значення затирається (Zeroizing).
+        state.token = None;
         let _ = self.inner.events.send(SessionEvent::Ended);
         drop(state);
         tracing::info!(session = %self.id(), "заняття завершено");
@@ -295,6 +338,25 @@ fn validate_name(raw: &str) -> Result<String, JoinError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_is_unique_per_session_and_dies_with_it() {
+        let first = Session::new();
+        let second = Session::new();
+        let old = first.access_token().unwrap().expose().to_owned();
+        let new = second.access_token().unwrap().expose().to_owned();
+        assert_ne!(old, new);
+        assert!(first.verify_token(&old));
+        // Посилання з іншого заняття не підходить.
+        assert!(!second.verify_token(&old));
+        assert!(!first.verify_token(""));
+        first.end();
+        // Після завершення токен недійсний і більше не видається.
+        assert!(!first.verify_token(&old));
+        assert!(first.access_token().is_none());
+        assert!(!format!("{first:?}").contains(&old));
+        assert!(!format!("{second:?}").contains(&new));
+    }
 
     #[test]
     fn share_status_is_broadcast_once_per_change() {

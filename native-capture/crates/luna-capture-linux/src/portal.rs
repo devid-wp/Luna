@@ -1,8 +1,15 @@
-//! XDG Desktop Portal ScreenCast. Не зависит от композитора: выбор
-//! монитора/окна делает системный диалог портала.
+//! XDG Desktop Portal ScreenCast. Не залежить від композитора: вибір
+//! монітора/вікна робить системний діалог порталу.
 //!
-//! Сессия портала живёт в отдельном потоке со своим tokio-рантаймом и
-//! закрывается при `stop()` (если её уронить — композитор прекратит шаринг).
+//! Сесія порталу живе в окремому потоці з власним tokio-рантаймом і
+//! закривається під час `stop()` (якщо її покинути — композитор припинить показ).
+//!
+//! Кожна сесія відкриває **власне** D-Bus-з'єднання й володіє ним.
+//! Спільне з'єднання ashpd (`Screencast::new`) кешується в статичній змінній процесу, а
+//! його задача читання сокета (zbus + tokio) запускається в рантаймі, де з'єднання
+//! створено. Цей рантайм гине разом із потоком першої сесії, і всі наступні
+//! виклики через кешоване з'єднання не отримують відповідей: другий діалог
+//! вибору джерела ніколи не з'являвся. Тому `Screencast::new` тут не використовується.
 
 use std::os::fd::OwnedFd;
 use std::sync::mpsc;
@@ -51,14 +58,14 @@ fn map_err(e: ashpd::Error) -> CaptureError {
     match e {
         E::Response(ashpd::desktop::ResponseError::Cancelled) => CaptureError::Cancelled,
         E::PortalNotFound(i) => CaptureError::ServiceUnavailable(format!(
-            "xdg-desktop-portal не предоставляет {i}; нужен портал-бэкенд с ScreenCast"
+            "xdg-desktop-portal не надає {i}; потрібен backend порталу з ScreenCast"
         )),
         E::Zbus(z) => CaptureError::ServiceUnavailable(format!("D-Bus: {z}")),
         other => CaptureError::Backend(format!("портал: {other}")),
     }
 }
 
-/// Блокируется на диалоге выбора источника (до `wait`).
+/// Блокується на діалозі вибору джерела (до `wait`).
 pub(crate) fn negotiate(req: &VideoRequest, wait: Duration) -> Result<(PortalKeeper, Negotiated)> {
     let req = req.clone();
     let (res_tx, res_rx) = mpsc::channel::<Result<Negotiated>>();
@@ -77,16 +84,25 @@ pub(crate) fn negotiate(req: &VideoRequest, wait: Duration) -> Result<(PortalKee
                 }
             };
             rt.block_on(async move {
-                match open(&req).await {
+                let mut close_rx = close_rx;
+                // Закриття під час діалогу перериває узгодження: ф'ючерси й
+                // з'єднання скидаються, портал бачить відхід клієнта й закриває діалог.
+                let opened = tokio::select! {
+                    r = async { open(&screencast().await?, &req).await } => r,
+                    _ = &mut close_rx => return,
+                };
+                match opened {
                     Ok((session, neg)) => {
-                        let _ = res_tx.send(Ok(neg));
-                        let _ = close_rx.await;
+                        if res_tx.send(Ok(neg)).is_ok() {
+                            let _ = close_rx.await;
+                        }
                         let _ = session.close().await;
                     }
                     Err(e) => {
                         let _ = res_tx.send(Err(e));
                     }
                 }
+                // З'єднання цієї сесії закривається тут, разом із її рантаймом.
             });
         })
         .map_err(|e| CaptureError::Backend(e.to_string()))?;
@@ -103,34 +119,46 @@ pub(crate) fn negotiate(req: &VideoRequest, wait: Duration) -> Result<(PortalKee
         Err(_) => {
             keeper.close();
             Err(CaptureError::Backend(
-                "диалог выбора источника не завершён вовремя".into(),
+                "діалог вибору джерела не завершено вчасно".into(),
             ))
         }
     }
 }
 
-/// Какие опции SelectSources передаём. При корректном портале — все, пересечённые
-/// с заявленными возможностями; при устаревшем кеше портала (пустые возможности)
-/// пробуем по убыванию, пока портал не примет.
+/// Які опції SelectSources передаємо. За коректного порталу — усі, перетнуті
+/// із заявленими можливостями; за застарілого кешу порталу (порожні можливості)
+/// пробуємо за спаданням, доки портал не прийме.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Level {
-    /// Типы источников и режим курсора.
+    /// Типи джерел і режим курсора.
     Full,
-    /// Только типы источников.
+    /// Лише типи джерел.
     TypesOnly,
-    /// Ничего: решает портал.
+    /// Нічого: вирішує портал.
     Bare,
 }
 
-async fn open(req: &VideoRequest) -> Result<(ashpd::desktop::Session<Screencast>, Negotiated)> {
-    let proxy = Screencast::new().await.map_err(map_err)?;
+/// Проксі ScreenCast на новому D-Bus-з'єднанні, що належить поточній сесії.
+async fn screencast() -> Result<Screencast> {
+    let connection = ashpd::zbus::Connection::session()
+        .await
+        .map_err(|e| CaptureError::ServiceUnavailable(format!("D-Bus: {e}")))?;
+    Screencast::with_connection(connection)
+        .await
+        .map_err(map_err)
+}
+
+async fn open(
+    proxy: &Screencast,
+    req: &VideoRequest,
+) -> Result<(ashpd::desktop::Session<Screencast>, Negotiated)> {
     let avail_types = proxy.available_source_types().await.map_err(map_err)?;
     let avail_cursor = proxy.available_cursor_modes().await.map_err(map_err)?;
     tracing::debug!(
         ?avail_types,
         ?avail_cursor,
         version = proxy.version(),
-        "ScreenCast портал"
+        "портал ScreenCast"
     );
 
     let mut want_types = SourceType::empty();
@@ -142,15 +170,15 @@ async fn open(req: &VideoRequest) -> Result<(ashpd::desktop::Session<Screencast>
     }
     if want_types.is_empty() {
         return Err(CaptureError::Unsupported(
-            "не выбран ни один тип источника".into(),
+            "не обрано жодного типу джерела".into(),
         ));
     }
 
     let stale = avail_types.is_empty() || avail_cursor.is_empty();
     if stale {
         tracing::warn!(
-            "xdg-desktop-portal сообщает пустые AvailableSourceTypes/AvailableCursorModes: \
-             вероятно, он стартовал раньше бэкенда ScreenCast; перезапустите xdg-desktop-portal"
+            "xdg-desktop-portal повідомляє порожні AvailableSourceTypes/AvailableCursorModes: \
+             ймовірно, він стартував раніше за backend ScreenCast; перезапустіть xdg-desktop-portal"
         );
     }
     let ladder: &[Level] = if stale {
@@ -161,7 +189,7 @@ async fn open(req: &VideoRequest) -> Result<(ashpd::desktop::Session<Screencast>
     let mut last = None;
     for &level in ladder {
         match attempt(
-            &proxy,
+            proxy,
             req,
             want_types,
             avail_types,
@@ -173,19 +201,19 @@ async fn open(req: &VideoRequest) -> Result<(ashpd::desktop::Session<Screencast>
         {
             Ok(ok) => {
                 if level != Level::Full {
-                    tracing::warn!(?level, "портал принял только урезанные опции");
+                    tracing::warn!(?level, "портал прийняв лише урізані опції");
                 }
                 return Ok(ok);
             }
-            // Отмену пользователем и прочие ошибки старта не повторяем.
+            // Скасування користувачем та інші помилки запуску не повторюємо.
             Err(CaptureError::Backend(m)) if m.contains("InvalidArgument") => {
-                tracing::debug!(?level, error = %m, "SelectSources отклонён, пробуем проще");
+                tracing::debug!(?level, error = %m, "SelectSources відхилено, пробуємо простіше");
                 last = Some(CaptureError::Backend(m));
             }
             Err(e) => return Err(e),
         }
     }
-    Err(last.unwrap_or_else(|| CaptureError::Backend("портал не принял параметры".into())))
+    Err(last.unwrap_or_else(|| CaptureError::Backend("портал не прийняв параметри".into())))
 }
 
 async fn attempt(
@@ -206,7 +234,7 @@ async fn attempt(
         };
         if types.is_empty() {
             return Err(CaptureError::Unsupported(
-                "портал не поддерживает запрошенные типы источников".into(),
+                "портал не підтримує запитаних типів джерел".into(),
             ));
         }
         opts = opts.set_sources(types);
@@ -219,11 +247,11 @@ async fn attempt(
         let mode = if stale || avail_cursor.contains(want) {
             want
         } else if avail_cursor.contains(PCursor::HIDDEN) {
-            tracing::warn!(?want, "режим курсора недоступен, курсор будет скрыт");
+            tracing::warn!(?want, "режим курсора недоступний, курсор буде приховано");
             PCursor::HIDDEN
         } else {
             return Err(CaptureError::Unsupported(
-                "портал не поддерживает режим курсора".into(),
+                "портал не підтримує режим курсора".into(),
             ));
         };
         opts = opts.set_cursor_mode(mode);
@@ -254,7 +282,7 @@ async fn attempt(
     let stream = started
         .streams()
         .first()
-        .ok_or_else(|| CaptureError::Backend("портал не вернул ни одного потока".into()))?;
+        .ok_or_else(|| CaptureError::Backend("портал не повернув жодного потоку".into()))?;
     let fd = proxy
         .open_pipe_wire_remote(&session, Default::default())
         .await
@@ -274,4 +302,45 @@ async fn attempt(
         restore_token: started.restore_token().map(str::to_owned),
     };
     Ok((session, neg))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Регресія «другий діалог не відкривається»: кожна сесія порталу живе у
+    /// власному потоці й рантаймі, і після загибелі попереднього рантайму наступна
+    /// має отримати відповіді D-Bus. `CreateSession` діалогу не показує.
+    /// Потрібні сесійна шина й xdg-desktop-portal зі ScreenCast:
+    /// `cargo test -p luna-capture-linux -- --ignored portal`.
+    #[test]
+    #[ignore = "потрібні сесійна шина D-Bus і xdg-desktop-portal"]
+    fn portal_answers_in_every_sequential_session() {
+        for round in 1..=3 {
+            let outcome = thread::spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async {
+                    tokio::time::timeout(Duration::from_secs(5), async {
+                        let proxy = screencast().await?;
+                        proxy.available_source_types().await.map_err(map_err)?;
+                        let session = proxy
+                            .create_session(Default::default())
+                            .await
+                            .map_err(map_err)?;
+                        session.close().await.map_err(map_err)
+                    })
+                    .await
+                })
+            })
+            .join()
+            .unwrap();
+            match outcome {
+                Ok(r) => r.unwrap_or_else(|e| panic!("сесія {round}: {e}")),
+                Err(_) => panic!("сесія {round}: портал не відповів за 5 с"),
+            }
+        }
+    }
 }

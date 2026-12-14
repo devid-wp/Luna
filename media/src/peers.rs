@@ -91,7 +91,10 @@ pub struct PeerFactory {
 
 impl PeerFactory {
     /// `include_loopback` потрібен лише тестам (клієнт і сервер на одній машині).
-    pub fn new(include_loopback: bool) -> Result<Self, String> {
+    pub fn new(
+        include_loopback: bool,
+        filter: webrtc::ice::agent::agent_config::IpFilterFn,
+    ) -> Result<Self, String> {
         let mut media = MediaEngine::default();
         media
             .register_codec(
@@ -122,6 +125,7 @@ impl PeerFactory {
         let range = EphemeralUDP::new(UDP_PORT_MIN, UDP_PORT_MAX).map_err(|e| e.to_string())?;
         settings.set_udp_network(UDPNetwork::Ephemeral(range));
         settings.set_include_loopback_candidate(include_loopback);
+        settings.set_ip_filter(filter);
         settings.set_ice_timeouts(
             Some(Duration::from_secs(6)),
             Some(Duration::from_secs(20)),

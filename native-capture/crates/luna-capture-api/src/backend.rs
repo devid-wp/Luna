@@ -2,7 +2,7 @@ use std::sync::mpsc::Receiver;
 
 use crate::{AudioChunk, ClockDomain, Result, StatusEvent, VideoFrame};
 
-/// Какие источники видео пользователь может выбрать.
+/// Які джерела відео користувач може обрати.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SourceFilter {
     pub monitors: bool,
@@ -29,14 +29,14 @@ pub enum CursorMode {
 pub struct VideoRequest {
     pub sources: SourceFilter,
     pub cursor: CursorMode,
-    /// Токен предыдущей сессии: позволяет не показывать диалог выбора повторно.
+    /// Токен попередньої сесії: дає змогу не показувати діалог вибору повторно.
     pub restore_token: Option<String>,
-    /// Попросить ОС запомнить выбор (токен будет доступен через
-    /// [`CaptureSession::restore_token`]). По умолчанию — нет.
+    /// Попросити ОС запам'ятати вибір (токен буде доступний через
+    /// [`CaptureSession::restore_token`]). За замовчуванням — ні.
     pub remember_choice: bool,
 }
 
-/// Единственный вариант — системный звук (микрофон намеренно отсутствует).
+/// Єдиний варіант — системний звук (мікрофона навмисно немає).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AudioRequest {
@@ -59,21 +59,21 @@ pub enum SourceKind {
 #[derive(Debug, Clone)]
 pub struct VideoSourceInfo {
     pub kind: SourceKind,
-    /// Размер, объявленный ОС при выборе (реальный размер — в кадрах).
+    /// Розмір, оголошений ОС під час вибору (справжній розмір — у кадрах).
     pub size: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Clone)]
 pub struct AudioSourceInfo {
-    /// Имя узла-источника звука (монитор устройства вывода).
+    /// Ім'я вузла-джерела звуку (монітор пристрою виведення).
     pub node_name: String,
     pub description: String,
     pub sample_rate: u32,
     pub channels: u16,
-    /// Задержка от монитора до реального излучения звука (устройство вывода:
-    /// у Bluetooth — сотни мс). Уже добавлена к `pts` чанков, чтобы звук был
-    /// сопоставим с картинкой так, как его слышит пользователь. `None` — узел
-    /// задержку не сообщил, компенсации нет.
+    /// Затримка від монітора до справжнього відтворення звуку (пристрій виведення:
+    /// у Bluetooth — сотні мс). Уже додана до `pts` чанків, щоб звук можна було
+    /// зіставити з картинкою так, як його чує користувач. `None` — вузол
+    /// затримки не повідомив, компенсації немає.
     pub output_latency_ns: Option<i64>,
 }
 
@@ -89,7 +89,7 @@ pub struct Capabilities {
     pub video_monitor: bool,
     pub video_window: bool,
     pub system_audio: bool,
-    /// Метки видео приходят от ОС/композитора, а не вычисляются на приёме.
+    /// Мітки відео надходять від ОС/композитора, а не обчислюються під час приймання.
     pub native_video_pts: bool,
     pub dmabuf: bool,
 }
@@ -102,19 +102,19 @@ pub struct BackendInfo {
     pub capabilities: Capabilities,
 }
 
-/// Управление запущенной сессией (реализует backend).
+/// Керування запущеною сесією (реалізує backend).
 pub trait SessionHandle: Send {
-    /// Останавливает потоки и закрывает системные сессии. Идемпотентно.
+    /// Зупиняє потоки й закриває системні сесії. Ідемпотентно.
     fn stop(&mut self);
-    /// Токен для повторного запуска без диалога, если ОС его выдала.
+    /// Токен для повторного запуску без діалогу, якщо ОС його видала.
     fn restore_token(&self) -> Option<String> {
         None
     }
 }
 
-/// Запущенный захват. Видео, звук и статус идут **разными** каналами:
-/// перегрузка видео-потребителя не должна вытеснять звук, а звук прощает
-/// потери хуже, чем видео. У каждого канала своя ёмкость и политика сброса.
+/// Запущене захоплення. Відео, звук і статус ідуть **різними** каналами:
+/// перевантаження споживача відео не повинно витісняти звук, а звук гірше
+/// переносить втрати, ніж відео. Кожен канал має власну місткість і політику скидання.
 pub struct CaptureSession {
     video: Option<Receiver<VideoFrame>>,
     audio: Option<Receiver<AudioChunk>>,
@@ -148,12 +148,12 @@ impl CaptureSession {
         self.handle.restore_token()
     }
 
-    /// Забирает приёмник видео, чтобы отдать его потоку кодирования.
+    /// Забирає приймач відео, щоб передати його потоку кодування.
     pub fn take_video(&mut self) -> Option<Receiver<VideoFrame>> {
         self.video.take()
     }
 
-    /// Забирает приёмник звука, чтобы отдать его потоку кодирования.
+    /// Забирає приймач звуку, щоб передати його потоку кодування.
     pub fn take_audio(&mut self) -> Option<Receiver<AudioChunk>> {
         self.audio.take()
     }
@@ -173,8 +173,8 @@ impl Drop for CaptureSession {
     }
 }
 
-/// Нативный backend платформы. `start` может блокироваться на диалоге
-/// выбора источника — вызывать вне UI-потока.
+/// Нативний backend платформи. `start` може блокуватися на діалозі
+/// вибору джерела — викликати поза UI-потоком.
 pub trait CaptureBackend: Send + Sync {
     fn info(&self) -> BackendInfo;
     fn start(&self, request: CaptureRequest) -> Result<CaptureSession>;

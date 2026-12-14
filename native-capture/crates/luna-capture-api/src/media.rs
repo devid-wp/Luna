@@ -1,10 +1,10 @@
 use crate::Timestamp;
 
-/// Порядок байт в памяти (little-endian слова, как в SPA/DRM).
+/// Порядок байтів у пам'яті (слова little-endian, як у SPA/DRM).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PixelFormat {
-    /// B,G,R,X — альфа игнорируется (типично для экрана).
+    /// B,G,R,X — альфа ігнорується (типово для екрана).
     Bgrx,
     Bgra,
     Rgbx,
@@ -17,19 +17,19 @@ impl PixelFormat {
     }
 }
 
-/// Где лежат пиксели кадра. Enum открыт для добавления DMA-BUF (Linux),
-/// `ID3D11Texture2D` (Windows), `IOSurface` (macOS) без смены остального API.
+/// Де лежать пікселі кадру. Enum відкритий для додавання DMA-BUF (Linux),
+/// `ID3D11Texture2D` (Windows), `IOSurface` (macOS) без зміни решти API.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FrameData {
-    /// Память CPU, строки через `stride` байт.
+    /// Пам'ять CPU, рядки через `stride` байтів.
     Cpu(Vec<u8>),
 }
 
 #[derive(Debug, Clone)]
 pub struct VideoFrame {
     pub pts: Timestamp,
-    /// Порядковый номер, который выдаёт ОС (если есть), иначе счётчик backend'а.
+    /// Порядковий номер, який видає ОС (якщо є), інакше лічильник backend'а.
     pub seq: u64,
     pub width: u32,
     pub height: u32,
@@ -38,18 +38,18 @@ pub struct VideoFrame {
     pub data: FrameData,
 }
 
-/// Interleaved f32, диапазон -1.0..=1.0.
+/// Interleaved f32, діапазон -1.0..=1.0.
 #[derive(Debug, Clone)]
 pub struct AudioChunk {
-    /// Время захвата **первого** сэмпла чанка.
+    /// Час захоплення **першого** семпла чанка.
     pub pts: Timestamp,
     pub seq: u64,
     pub sample_rate: u32,
     pub channels: u16,
-    /// Число кадров (сэмплов на канал); `samples.len() == frames * channels`.
+    /// Кількість кадрів (семплів на канал); `samples.len() == frames * channels`.
     pub frames: u32,
     pub samples: Vec<f32>,
-    /// ОС сообщила о разрыве потока перед этим чанком.
+    /// ОС повідомила про розрив потоку перед цим чанком.
     pub discontinuity: bool,
 }
 
@@ -65,12 +65,12 @@ pub enum StreamKind {
     Audio,
 }
 
-/// Служебные события сессии (не медиаданные).
+/// Службові події сесії (не медіадані).
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum StatusEvent {
-    /// Потребитель не успевал: backend выбросил `count` элементов потока.
+    /// Споживач не встигав: backend викинув `count` елементів потоку.
     Dropped { stream: StreamKind, count: u64 },
-    /// Поток закончился (окно закрыто, пользователь остановил шаринг, сбой).
+    /// Потік закінчився (вікно закрито, користувач зупинив показ, збій).
     Ended { stream: StreamKind, reason: String },
 }

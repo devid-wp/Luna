@@ -1,8 +1,8 @@
-//! Системный звук через PipeWire: монитор устройства вывода (sink).
+//! Системний звук через PipeWire: монітор пристрою виведення (sink).
 //!
-//! Микрофон исключён сознательно: после подключения поток **проверяется по
-//! графу** — его источником обязан быть узел `Audio/Sink`. Иначе захват
-//! останавливается с [`CaptureError::AudioSourceMismatch`].
+//! Мікрофон виключено свідомо: після підключення потік **перевіряється за
+//! графом** — його джерелом зобов'язаний бути вузол `Audio/Sink`. Інакше захоплення
+//! зупиняється з [`CaptureError::AudioSourceMismatch`].
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -35,7 +35,7 @@ use pw::{
 use crate::clock::{now_ns, plausible_native_pts};
 use crate::graph::{GraphWatcher, be, connect_default, roundtrip};
 
-/// Ёмкость очереди чанков (~20 мс каждый → около 5 с запаса).
+/// Місткість черги чанків (~20 мс кожен → близько 5 с запасу).
 pub(crate) const AUDIO_QUEUE: usize = 256;
 
 pub(crate) struct AudioWorker {
@@ -69,11 +69,11 @@ pub(crate) fn start(
         .name("luna-pw-audio".into())
         .spawn(move || {
             if let Err(e) = run(tx, status.clone(), stop_t, &ready_tx) {
-                // Если ошибка случилась до готовности — отдать её вызывающему.
+                // Якщо помилка сталася до готовності — віддати її викликачеві.
                 if ready_tx.send(Err(e)).is_err() {
                     let _ = status.send(StatusEvent::Ended {
                         stream: StreamKind::Audio,
-                        reason: "сбой аудиопотока".into(),
+                        reason: "збій аудіопотоку".into(),
                     });
                 }
             }
@@ -92,7 +92,7 @@ pub(crate) fn start(
         Err(_) => {
             worker.stop();
             Err(CaptureError::Backend(
-                "аудиопоток не запустился за 10 с".into(),
+                "аудіопотік не запустився за 10 с".into(),
             ))
         }
     }
@@ -126,9 +126,9 @@ fn run(
             *pw::keys::MEDIA_CATEGORY => "Capture",
             *pw::keys::MEDIA_ROLE => "Music",
             *pw::keys::APP_NAME => "Luna",
-            // Просим монитор устройства вывода (а не источник-микрофон).
+            // Просимо монітор пристрою виведення (а не джерело-мікрофон).
             *pw::keys::STREAM_CAPTURE_SINK => "true",
-            // 1024 кадра @ 48 кГц ≈ 21 мс: компромисс между задержкой и нагрузкой.
+            // 1024 кадри @ 48 кГц ≈ 21 мс: компроміс між затримкою й навантаженням.
             *pw::keys::NODE_LATENCY => "1024/48000",
         },
     )
@@ -143,7 +143,7 @@ fn run(
     let state: Rc<RefCell<StreamState>> = Rc::new(RefCell::new(StreamState::Unconnected));
     let fmt = Rc::new(RefCell::new(AudioInfoRaw::new()));
 
-    // Узел-sink, чей монитор мы слушаем; до проверки источника — None, и звук отбрасывается.
+    // Вузол-sink, чий монітор ми слухаємо; до перевірки джерела — None, і звук відкидається.
     let sink_id: Rc<Cell<Option<u32>>> = Rc::new(Cell::new(None));
 
     let _listener = {
@@ -207,9 +207,9 @@ fn run(
                     let r = t.rate();
                     r.num as f64 * 1e9 / r.denom.max(1) as f64
                 };
-                // 1) метка из буфера, если она правдоподобна;
-                // 2) иначе из часов потока с компенсацией задержки захвата;
-                // 3) иначе — момент прихода.
+                // 1) мітка з буфера, якщо вона правдоподібна;
+                // 2) інакше з годинника потоку з компенсацією затримки захоплення;
+                // 3) інакше — момент надходження.
                 let pts = match header {
                     Some((p, _, _)) if plausible_native_pts(p, arrival) => Timestamp {
                         pts_ns: p,
@@ -244,7 +244,7 @@ fn run(
                 }
 
                 let Some(sink) = sink_cell.get() else { return };
-                // Момент излучения звука = время в графе + задержка устройства вывода.
+                // Момент відтворення звуку = час у графі + затримка пристрою виведення.
                 let out_lat = graph
                     .borrow()
                     .sink_latency
@@ -287,7 +287,7 @@ fn run(
             .map_err(be)?
     };
 
-    // Просим f32 (interleaved); частоту и каналы выбирает граф.
+    // Просимо f32 (interleaved); частоту й канали обирає граф.
     let mut want = AudioInfoRaw::new();
     want.set_format(AudioFormat::F32LE);
     let obj = pw::spa::pod::Object {
@@ -302,7 +302,7 @@ fn run(
     .map_err(be)?
     .0
     .into_inner();
-    let mut params = [Pod::from_bytes(&bytes).ok_or_else(|| be("pod формата"))?];
+    let mut params = [Pod::from_bytes(&bytes).ok_or_else(|| be("pod формату"))?];
     stream
         .connect(
             Direction::Input,
@@ -312,24 +312,24 @@ fn run(
         )
         .map_err(be)?;
 
-    // Ждём Streaming.
+    // Чекаємо на Streaming.
     let lp = main_loop.loop_();
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         match &*state.borrow() {
             StreamState::Streaming => break,
-            StreamState::Error(e) => return Err(CaptureError::Backend(format!("аудиопоток: {e}"))),
+            StreamState::Error(e) => return Err(CaptureError::Backend(format!("аудіопотік: {e}"))),
             _ => {}
         }
         if Instant::now() > deadline || stop.load(Ordering::Acquire) {
             return Err(CaptureError::Backend(
-                "аудиопоток не перешёл в Streaming".into(),
+                "аудіопотік не перейшов у Streaming".into(),
             ));
         }
         lp.iterate(pw::loop_::Timeout::Finite(Duration::from_millis(20)));
     }
 
-    // Доказательство источника: кто пишет в наш узел?
+    // Доказ джерела: хто пише в наш вузол?
     roundtrip(&main_loop, &core, Duration::from_secs(3))?;
     let my_node = stream.node_id();
     let info = {
@@ -338,7 +338,7 @@ fn run(
         match producers.as_slice() {
             [] => {
                 return Err(CaptureError::AudioSourceMismatch(
-                    "поток не подключён ни к одному узлу".into(),
+                    "потік не підключено до жодного вузла".into(),
                 ));
             }
             ps if ps.iter().all(|(_, n)| n.class == "Audio/Sink") => {

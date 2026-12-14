@@ -9,3 +9,6 @@ luna-protocol.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
+# Токен доступу учнів: CSPRNG ОС і затирання пам'яті після завершення заняття.
+getrandom = "0.4"
+zeroize = "1"

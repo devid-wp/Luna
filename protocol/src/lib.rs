@@ -105,7 +105,7 @@ pub struct ClientHints {
 }
 
 /// Повідомлення від клієнта до сервера.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
     /// Приєднатися до заняття під вказаним іменем. Поле `hints` необов'язкове
@@ -120,6 +120,55 @@ pub enum ClientMessage {
     RtcOffer { sdp: String },
     /// Учень закрив перегляд (медіа-з'єднання можна звільнити).
     RtcStop,
+    /// Періодичний (≈ раз на 2 с) звіт браузера про якість перегляду.
+    /// Лише для діагностики: сервер не відповідає на нього й нічого на ньому не будує.
+    ViewerStats(ViewerStats),
+}
+
+/// Якість перегляду в браузері учня за останнє вікно вимірювання.
+/// Усі поля необов'язкові (браузери підтримують різні API); від'ємні, нескінченні
+/// й завеликі значення відкидаються [`ViewerStats::sanitized`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewerStats {
+    /// Показані кадри за секунду (`requestVideoFrameCallback`).
+    pub render_fps: f64,
+    /// Декодовані кадри за секунду (`getStats`: `framesDecoded`).
+    pub decode_fps: f64,
+    /// Кадри, відкинуті браузером за вікно (`getVideoPlaybackQuality`).
+    pub frames_dropped: f64,
+    /// Втрачені й отримані пакети відео за вікно (`getStats`: `inbound-rtp`).
+    pub packets_lost: f64,
+    pub packets_received: f64,
+    pub jitter_ms: f64,
+    /// Отриманий бітрейт відео, кбіт/с.
+    pub kbps: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl ViewerStats {
+    /// Значення від клієнта не довіряються: нечислові, від'ємні й неправдоподібні — 0.
+    pub fn sanitized(self) -> Self {
+        let f = |v: f64, max: f64| {
+            if v.is_finite() && (0.0..=max).contains(&v) {
+                v
+            } else {
+                0.0
+            }
+        };
+        Self {
+            render_fps: f(self.render_fps, 1000.0),
+            decode_fps: f(self.decode_fps, 1000.0),
+            frames_dropped: f(self.frames_dropped, 1e6),
+            packets_lost: f(self.packets_lost, 1e7),
+            packets_received: f(self.packets_received, 1e7),
+            jitter_ms: f(self.jitter_ms, 1e5),
+            kbps: f(self.kbps, 1e7),
+            width: f(self.width, 16384.0),
+            height: f(self.height, 16384.0),
+        }
+    }
 }
 
 /// Повідомлення від сервера до клієнта.
@@ -296,5 +345,26 @@ mod tests {
     #[test]
     fn unknown_message_is_rejected() {
         assert!(serde_json::from_str::<ClientMessage>(r#"{"type":"hack"}"#).is_err());
+    }
+
+    #[test]
+    fn viewer_stats_parse_and_untrusted_values_are_dropped() {
+        let msg: ClientMessage = serde_json::from_str(
+            r#"{"type":"viewer_stats","render_fps":29.5,"decode_fps":30,"packets_lost":-3,"jitter_ms":1e300,"unknown":1}"#,
+        )
+        .unwrap();
+        let ClientMessage::ViewerStats(stats) = msg else {
+            panic!("{msg:?}");
+        };
+        let clean = stats.sanitized();
+        assert_eq!(clean.render_fps, 29.5);
+        assert_eq!(clean.decode_fps, 30.0);
+        assert_eq!(clean.packets_lost, 0.0, "від'ємне відкинуто");
+        assert_eq!(clean.jitter_ms, 0.0, "неправдоподібне відкинуто");
+        // Порожній звіт (браузер без getStats) — теж коректне повідомлення.
+        assert!(matches!(
+            serde_json::from_str::<ClientMessage>(r#"{"type":"viewer_stats"}"#),
+            Ok(ClientMessage::ViewerStats(_))
+        ));
     }
 }

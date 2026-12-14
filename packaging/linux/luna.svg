@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>Luna</title>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#24324a"/>
+  <!-- Півмісяць: світле коло, з якого вирізано зміщене коло кольору тла. -->
+  <circle cx="122" cy="128" r="72" fill="#f3e7c4"/>
+  <circle cx="156" cy="104" r="62" fill="#24324a"/>
+  <!-- Три «хвилі» звуку, що розходяться до учнів. -->
+  <g fill="none" stroke="#9cc4e4" stroke-width="10" stroke-linecap="round">
+    <path d="M178 150 q14 14 0 28"/>
+    <path d="M196 138 q26 26 0 52"/>
+  </g>
+</svg>

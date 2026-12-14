@@ -39,7 +39,9 @@ class El {
   requestFullscreen() {}
 }
 
-function setup({ webrtc = true } = {}) {
+const TOKEN = "0123456789abcdef0123456789abcdef";
+
+function setup({ webrtc = true, qualityMs, hash = `#k=${TOKEN}` } = {}) {
   const els = new Map();
   const get = (id) => { if (!els.has(id)) els.set(id, new El(id)); return els.get(id); };
   const sockets = [];
@@ -47,7 +49,7 @@ function setup({ webrtc = true } = {}) {
 
   class FakeSocket {
     static OPEN = 1;
-    constructor() { this.readyState = 1; this.sent = []; this.handlers = {}; sockets.push(this); }
+    constructor(url) { this.url = url; this.readyState = 1; this.sent = []; this.handlers = {}; sockets.push(this); }
     addEventListener(t, fn) { (this.handlers[t] ||= []).push(fn); }
     send(data) { this.sent.push(JSON.parse(data)); }
     close() { this.readyState = 3; }
@@ -72,9 +74,9 @@ function setup({ webrtc = true } = {}) {
       visibilityState: "visible",
       fullscreenElement: null,
     },
-    window: {},
+    window: qualityMs ? { LUNA_QUALITY_MS: qualityMs } : {},
     navigator: { userAgent: "test", maxTouchPoints: 0 },
-    location: { protocol: "http:", host: "luna.test" },
+    location: { protocol: "http:", host: "luna.test", hash },
     localStorage: { getItem: () => null, setItem() {} },
     WebSocket: FakeSocket,
     MediaStream: class { constructor() { this.tracks = []; } addTrack(t) { this.tracks.push(t); } },
@@ -201,4 +203,107 @@ test("обрив зв'язку зі сторінкою: «з'єднання вт
   assert.equal(env.get("stage").dataset.state, "reconnecting");
   assert.equal(env.get("stage-title").textContent, "З’єднання втрачено. Спроба відновлення…");
   assert.equal(env.pcs[0].closed, true);
+});
+
+test("якість перегляду: звіт учителю з реально показаними й декодованими кадрами", async () => {
+  const env = setup({ qualityMs: 40 });
+  const ws = await join(env);
+  ws.receive({ type: "share", state: "live", audio: true });
+  await tick();
+  ws.receive({ type: "rtc_answer", sdp: "v=0\r\nanswer" });
+  await tick();
+  const pc = env.pcs[0];
+  // Браузер: лічильники inbound-rtp ростуть, requestVideoFrameCallback викликається на кожен показ.
+  let decoded = 0, lost = 0, received = 0;
+  pc.getStats = async () => new Map([["v", {
+    type: "inbound-rtp", kind: "video", framesDecoded: decoded, packetsLost: lost,
+    packetsReceived: received, bytesReceived: received * 1000, jitter: 0.004,
+  }]]);
+  const video = env.get("video");
+  let pending = null;
+  video.requestVideoFrameCallback = (cb) => { pending = cb; };
+  video.getVideoPlaybackQuality = () => ({ totalVideoFrames: decoded, droppedVideoFrames: 1 });
+  pc.ontrack({ streams: [{ id: "luna" }], track: {} });
+  await tick();
+  video.videoWidth = 1920;
+  video.videoHeight = 1080;
+  video.readyState = 4;
+  video.paused = false;
+  video.emit("playing");
+  assert.equal(env.get("stage").dataset.state, "playing");
+  // 50 мс «перегляду»: 3 показаних кадри, 3 декодованих, 1 втрачений пакет із 100.
+  const started = Date.now();
+  while (Date.now() - started < 120) {
+    if (pending) { const cb = pending; pending = null; cb(); }
+    decoded += 1; received += 30; if (decoded % 3 === 0) lost += 1;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  const reports = ws.sent.filter((m) => m.type === "viewer_stats");
+  assert.ok(reports.length >= 1, "звіт надіслано");
+  const r = reports.at(-1);
+  assert.ok(r.render_fps > 0 && r.decode_fps > 0, JSON.stringify(r));
+  assert.ok(r.packets_received > 0 && r.packets_lost >= 0);
+  assert.equal(r.width, 1920);
+  assert.equal(r.jitter_ms, 4);
+  // Різниці, а не накопичені значення: за ~40 мс не може бути сотень кадрів.
+  assert.ok(r.packets_received < 1000, "дельта за вікно");
+  // Без «#stats» на сторінці учня нічого не показується.
+  assert.equal(env.get("quality").hidden, true);
+
+  // Після завершення демонстрації звіти припиняються.
+  ws.receive({ type: "share", state: "ended", audio: false });
+  await tick();
+  const count = ws.sent.filter((m) => m.type === "viewer_stats").length;
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(ws.sent.filter((m) => m.type === "viewer_stats").length, count);
+});
+
+test("після відмови WebRTC учень бачить підказку про UDP і залишається на занятті", async () => {
+  const env = setup();
+  const ws = await join(env);
+  env.context.setTimeout = (fn, ms) => setTimeout(fn, ms <= 5000 ? 0 : ms);
+  ws.receive({ type: "share", state: "live", audio: true });
+  for (let i = 0; i < 5; i++) {
+    await tick();
+    const pc = env.pcs[i];
+    ws.receive({ type: "rtc_answer", sdp: "v=0" });
+    await tick();
+    pc.connectionState = "failed";
+    pc.onconnectionstatechange();
+  }
+  assert.equal(env.get("stage").dataset.state, "error");
+  assert.match(env.get("stage-hint").textContent, /UDP/);
+  assert.equal(ws.readyState, 1);
+  assert.equal(env.get("retry-button").hidden, false);
+});
+
+test("токен заняття з QR іде лише в адресу WebSocket, а не в повідомлення", async () => {
+  const env = setup();
+  const ws = await join(env);
+  assert.equal(ws.url, `ws://luna.test/ws?k=${TOKEN}`);
+  assert.equal(JSON.stringify(ws.sent).includes(TOKEN), false);
+});
+
+test("без токена в посиланні сторінка не підключається й просить відсканувати QR", () => {
+  const env = setup({ hash: "" });
+  assert.match(env.get("error").textContent, /QR-код/);
+  env.get("name").value = "Оля";
+  env.get("join-form").emit("submit", { preventDefault() {} });
+  assert.equal(env.sockets.length, 0);
+  assert.match(env.get("error").textContent, /бракує коду заняття/);
+});
+
+test("некоректний токен не використовується", () => {
+  const env = setup({ hash: "#k=../../etc&stats" });
+  env.get("name").value = "Оля";
+  env.get("join-form").emit("submit", { preventDefault() {} });
+  assert.equal(env.sockets.length, 0);
+});
+
+test("відмова до відкриття з'єднання (старе посилання) пояснює, що робити", () => {
+  const env = setup();
+  env.get("name").value = "Оля";
+  env.get("join-form").emit("submit", { preventDefault() {} });
+  env.sockets.at(-1).emit("close");
+  assert.match(env.get("error").textContent, /відскануйте новий QR-код/);
 });

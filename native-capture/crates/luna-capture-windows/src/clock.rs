@@ -1,4 +1,4 @@
-//! Домен `WindowsQpc`: `QueryPerformanceCounter` в наносекундах.
+//! Домен `WindowsQpc`: `QueryPerformanceCounter` у наносекундах.
 
 use std::sync::OnceLock;
 
@@ -10,16 +10,16 @@ fn freq() -> i64 {
     static F: OnceLock<i64> = OnceLock::new();
     *F.get_or_init(|| {
         let mut f = 0i64;
-        // SAFETY: f — валидный локальный указатель; на Windows XP+ вызов не падает.
+        // SAFETY: f — коректний локальний вказівник; на Windows XP+ виклик не падає.
         let _ = unsafe { QueryPerformanceFrequency(&mut f) };
         f.max(1)
     })
 }
 
-/// Текущее время домена сессии.
+/// Поточний час домену сесії.
 pub fn now_ns() -> i64 {
     let mut c = 0i64;
-    // SAFETY: c — валидный локальный указатель.
+    // SAFETY: c — коректний локальний вказівник.
     let _ = unsafe { QueryPerformanceCounter(&mut c) };
     qpc_to_ns(c, freq())
 }
